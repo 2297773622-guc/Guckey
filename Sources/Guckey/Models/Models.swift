@@ -166,16 +166,23 @@ struct SongIdentity: Codable, Hashable, Identifiable {
     /// 归一化后的歌手。
     var artist: String
     var sourceBundleID: String?
-    /// 原始标题（用于界面展示与排查）。
+    /// 原始标题（流媒体原样，**只用于展示**）。
     var rawTitle: String?
+    /// 原始歌手（流媒体原样，**只用于展示**）。
+    var rawArtist: String?
 
     var id: String { storageKey }
 
-    init(title: String, artist: String, sourceBundleID: String? = nil, rawTitle: String? = nil) {
+    init(title: String,
+         artist: String,
+         sourceBundleID: String? = nil,
+         rawTitle: String? = nil,
+         rawArtist: String? = nil) {
         self.title = title
         self.artist = artist
         self.sourceBundleID = sourceBundleID
         self.rawTitle = rawTitle
+        self.rawArtist = rawArtist
     }
 
     /// 从系统媒体信息构造，内部完成归一化。
@@ -185,6 +192,7 @@ struct SongIdentity: Codable, Hashable, Identifiable {
         self.artist = normalized.artist
         self.sourceBundleID = sourceBundleID
         self.rawTitle = rawTitle
+        self.rawArtist = rawArtist
     }
 
     /// 三级缓存表的主键。例：`周杰伦_晴天`
@@ -200,6 +208,34 @@ struct SongIdentity: Codable, Hashable, Identifiable {
         if artist.isEmpty { return title }
         if title.isEmpty { return artist }
         return "\(title) — \(artist)"
+    }
+
+    // MARK: 展示用（不影响任何匹配）
+
+    /// 展示用歌名：优先流媒体原始值，缺失才退回归一化值。
+    var shownTitle: String {
+        let raw = rawTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return raw.isEmpty ? title : raw
+    }
+
+    /// 展示用歌手：同上。
+    var shownArtist: String {
+        let raw = rawArtist?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return raw.isEmpty ? artist : raw
+    }
+
+    /// 悬浮窗显示名：与流媒体平台一致的「歌名 - 歌手」。
+    ///
+    /// 归一化后的 `title` 为了匹配把空格、括号、大小写全抹掉了
+    /// （`Shape of You (feat. …)` → `shapeofyou`），直接拿去显示会面目全非。
+    /// 这里只读 `rawTitle` / `rawArtist`，**不参与** `storageKey` 计算。
+    var platformName: String {
+        let t = shownTitle
+        let a = shownArtist
+        if t.isEmpty && a.isEmpty { return "未识别到歌曲 / 音源" }
+        if a.isEmpty { return t }
+        if t.isEmpty { return a }
+        return "\(t) - \(a)"
     }
 
     var hasUsableMetadata: Bool { !title.isEmpty || !artist.isEmpty }

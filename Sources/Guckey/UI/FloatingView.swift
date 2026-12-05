@@ -26,6 +26,10 @@ struct FloatingView: View {
 
     private var sourceColor: Color { KeySourceStyle.color(appState.keySource) }
 
+    /// 深色面板上的次要文字：钉死白色透明度，不跟随系统明暗。
+    private static let dimText = Color.white.opacity(0.72)
+
+
     var body: some View {
         VStack(spacing: 0) {
             compactSection
@@ -47,6 +51,9 @@ struct FloatingView: View {
         .background(panelBackground)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        // 与面板的 darkAqua 一致：所有语义色（.primary / .secondary）按深色解析，
+        // 不会再在浅色系统下画成黑色字。
+        .environment(\.colorScheme, .dark)
         .onHover { hovering in
             guard hovering != isHovering else { return }
             // 不包 withAnimation：布局动画会让上面的内容跟着位移，这里只要窗口向下长高。
@@ -80,19 +87,20 @@ struct FloatingView: View {
                         Text(sourceLabelText)
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundColor(sourceColor)
-                        Text("·").font(.system(size: 9)).foregroundColor(.secondary)
+                        Text("·").font(.system(size: 9)).foregroundColor(Self.dimText)
                         Text(appState.status.label)
                             .font(.system(size: 10))
-                            .foregroundColor(.secondary)
+                            .foregroundColor(Self.dimText)
                     }
                     keyMenu
-                    Text(appState.song?.title.isEmpty == false
-                         ? (appState.song?.displayName ?? "")
-                         : "未识别到歌曲信息")
-                        .font(.system(size: 9))
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                        .frame(maxWidth: 200, alignment: .leading)
+                    // 展示用流媒体原样全名；匹配仍然走归一化键，两者互不影响。
+                    Text(songLine)
+                        .font(.system(size: 9.5))
+                        .foregroundColor(Self.dimText)
+                        .lineLimit(2)
+                        .frame(maxWidth: 212, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .help(songLine)
                 }
                 Spacer(minLength: 2)
                 VStack(spacing: 2) {
@@ -100,7 +108,7 @@ struct FloatingView: View {
                         .frame(width: 70, height: 70)
                     Text("电音")
                         .font(.system(size: 9, weight: .medium))
-                        .foregroundColor(.secondary)
+                        .foregroundColor(Self.dimText)
                 }
             }
             .padding(.horizontal, 14)
@@ -127,13 +135,15 @@ struct FloatingView: View {
 
             HStack(spacing: 6) {
                 Image(systemName: "music.note").font(.system(size: 10))
-                Text(appState.song?.displayName ?? "未识别到歌曲 / 音源")
+                Text(songLine)
                     .font(.system(size: 11, weight: .medium))
                     .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(songLine)
                 Spacer()
                 Text("置信度 \(Int(appState.confidence * 100))%")
                     .font(.system(size: 10, design: .monospaced))
-                    .foregroundColor(.secondary)
+                    .foregroundColor(Self.dimText)
             }
 
             ProgressView(value: min(1, max(0, appState.confidence)), total: 1)
@@ -142,31 +152,37 @@ struct FloatingView: View {
 
             Text(decisionLine)
                 .font(.system(size: 9))
-                .foregroundColor(.secondary)
+                .foregroundColor(Self.dimText)
                 .lineLimit(1)
                 .truncationMode(.tail)
 
             HStack(spacing: 8) {
-                Text("强度").font(.system(size: 10)).foregroundColor(.secondary)
+                Text("强度").font(.system(size: 10)).foregroundColor(Self.dimText)
                 Slider(value: $appState.intensity, in: 0...100)
                 Text("\(Int(appState.intensity))%")
                     .font(.system(size: 10, design: .monospaced))
-                    .foregroundColor(.secondary)
+                    .foregroundColor(Self.dimText)
             }
 
             HStack(spacing: 6) {
-                Text("Root").font(.system(size: 9)).foregroundColor(.secondary)
+                Text("Root").font(.system(size: 9)).foregroundColor(Self.dimText)
                 Text("\(appState.rootCCValue)").font(.system(size: 9, design: .monospaced))
-                Text("· Scale").font(.system(size: 9)).foregroundColor(.secondary)
+                Text("· Scale").font(.system(size: 9)).foregroundColor(Self.dimText)
                 Text("\(appState.scaleCCValue)").font(.system(size: 9, design: .monospaced))
                 Spacer()
                 Text("CC#\(appState.mapping.macro.rootCC)/#\(appState.mapping.macro.scaleCC)")
                     .font(.system(size: 9, design: .monospaced))
-                    .foregroundColor(.secondary)
+                    .foregroundColor(Self.dimText)
             }
         }
         .padding(.horizontal, 14)
         .padding(.top, 8)
+    }
+
+    /// 悬浮窗上的歌曲行：流媒体原样全名（不改匹配键，纯展示）。
+    private var songLine: String {
+        guard let song = appState.song, song.hasUsableMetadata else { return "未识别到歌曲信息" }
+        return song.platformName
     }
 
     private var decisionLine: String {

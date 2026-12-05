@@ -115,6 +115,34 @@ final class CoreLogicTests: XCTestCase {
         XCTAssertEqual(identity.alternateStorageKey, "周杰伦_晴天")
     }
 
+    /// 悬浮窗要显示流媒体原样全名，但匹配键必须还是归一化那套。
+    func testPlatformNameKeepsStreamingFormWithoutTouchingKey() {
+        let identity = SongIdentity(rawTitle: "Shape of You (feat. Tove Lo)",
+                                    rawArtist: "Ed Sheeran")
+        XCTAssertEqual(identity.platformName, "Shape of You (feat. Tove Lo) - Ed Sheeran")
+        XCTAssertFalse(identity.platformName.contains("shapeofyou"), "展示名不能是归一化产物")
+        // 原始值不参与键计算：同一个键仍然是全小写、无空格
+        XCTAssertEqual(identity.storageKey, SongIdentityNormalizer.key(title: identity.title,
+                                                                     artist: identity.artist))
+        XCTAssertFalse(identity.storageKey.contains(" "))
+    }
+
+    /// 没有原始值时退回归一化值，不能显示成空。
+    func testPlatformNameFallsBackWhenRawMissing() {
+        let identity = SongIdentity(title: "晴天", artist: "周杰伦")
+        XCTAssertEqual(identity.platformName, "晴天 - 周杰伦")
+        XCTAssertEqual(SongIdentity(title: "", artist: "").platformName, "未识别到歌曲 / 音源")
+    }
+
+    /// 加上 rawArtist 前后，主键必须一模一样（防回归）。
+    func testRawFieldsDoNotAffectStorageKey() {
+        let withRaw = SongIdentity(rawTitle: "晴天 (Live)", rawArtist: "周杰伦")
+        let withoutRaw = SongIdentity(title: "晴天", artist: "周杰伦")
+        XCTAssertEqual(withRaw.storageKey, withoutRaw.storageKey)
+        XCTAssertEqual(withRaw.alternateStorageKey, withoutRaw.alternateStorageKey)
+        XCTAssertEqual(withRaw.displayName, withoutRaw.displayName, "日志/决策用的 displayName 不受影响")
+    }
+
     func testLevenshteinAndTolerance() {
         XCTAssertEqual(SongIdentityNormalizer.levenshtein("abc", "abc"), 0)
         XCTAssertEqual(SongIdentityNormalizer.levenshtein("abc", "abd"), 1)

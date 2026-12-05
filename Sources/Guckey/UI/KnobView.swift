@@ -37,12 +37,15 @@ struct KnobView: View {
                 .rotationEffect(.degrees(-135 + 270 * value / 100))
 
             VStack(spacing: 0) {
+                // 面板底色是深色玻璃，数字必须写死白色：
+                // 用默认 .primary 时浅色系统下会解析成黑色，完全看不清。
                 Text("\(Int(value))")
                     .font(.system(size: 20, weight: .bold, design: .rounded))
                     .monospacedDigit()
+                    .foregroundColor(.white)
                 Text("%")
                     .font(.system(size: 9, weight: .medium))
-                    .foregroundColor(.secondary)
+                    .foregroundColor(.white.opacity(0.65))
             }
         }
         .padding(4)

@@ -98,8 +98,11 @@ private struct OverviewTab: View {
 
             HStack(spacing: 6) {
                 Image(systemName: "music.note").foregroundColor(.secondary)
-                Text(appState.song?.displayName ?? "未识别到歌曲 / 音源")
+                // 与悬浮窗一致：显示流媒体原样全名（匹配仍走归一化键）
+                Text(appState.song?.platformName ?? "未识别到歌曲 / 音源")
                     .font(.caption).lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(appState.song?.platformName ?? "")
                 Spacer()
                 Text("点击基调可手动更正")
                     .font(.caption).foregroundColor(.secondary)

@@ -16,6 +16,10 @@ final class FloatingPanel: NSPanel {
                    defer: false)
 
         level = .floating
+        // 面板底色永远是深色玻璃，所以外观也必须钉死成深色。
+        // 否则系统处于浅色模式时，SwiftUI 的 .primary / .secondary 会解析成黑色，
+        // 深色面板上就是「黑字看不清」——正是这个原因。
+        appearance = NSAppearance(named: .darkAqua)
         // 跨 Space + 全屏辅助：唱歌 / 直播时即使 DAW 全屏也能看到基调
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         isOpaque = false
