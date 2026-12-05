@@ -24,7 +24,7 @@ let package = Package(
             name: "Guckey",
             path: "Sources/Guckey",
             // 全部使用系统框架 + Accelerate 自研 DSP，不引入 aubio / Essentia 二进制依赖；
-            // 本地缓存放 SQLite（系统 libsqlite3），云端走飞书多维表格（open.feishu.cn）。
+            // 本地缓存放 SQLite（系统 libsqlite3），云端走远程数据表接口。
             linkerSettings: [
                 .linkedLibrary("sqlite3")
             ]
