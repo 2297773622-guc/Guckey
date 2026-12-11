@@ -67,9 +67,18 @@ Guckey/
 ├── Resources/
 │   ├── Info.plist                    # 名称 / 版本 / 权限说明
 │   ├── AppIcon.icns                  # 手绘源图（1024 → 840 内容 + 92 留白）
-│   └── CloudConfig.example.json      # 云端连接参数模板（真实凭据不入库）
+│   ├── CloudConfig.example.json      # 云端连接参数模板（真实凭据不入库）
+│   └── VoxMinus/                     # 编译好的 VST3（由 VoxMinus/ 构建生成，不入库）
 ├── Scripts/
 │   └── package_dmg.sh                # 通用二进制 + 签名 + DMG
+├── VoxMinus/                         # 伴奏消音插件（C++ / JUCE，独立构建）
+│   ├── CMakeLists.txt                # VST3 + Standalone；JUCE 缺失时自动拉取
+│   ├── Source/
+│   │   ├── VocalCutDSP.h             # M/S 减法重建 + 8 阶 LR 分频（纯 DSP，无 JUCE 依赖）
+│   │   ├── PluginProcessor.cpp/.h    # 参数、voxminus.state 轮询
+│   │   └── PluginEditor.cpp/.h       # 三个控件的界面
+│   ├── tests/dsp_test.cpp            # 10 项数值测试，不需要 JUCE / DAW
+│   └── Scripts/build_and_install.sh  # 编译 → 装到 VST3 目录 → 同步到 Resources/VoxMinus
 ├── Sources/Guckey/
 │   ├── App/
 │   │   ├── AppDelegate.swift         # 纯 AppKit 生命周期、菜单、状态栏、关于面板
@@ -111,13 +120,14 @@ Guckey/
 │       ├── MacroControlView.swift    # 宏控制校准（12 音级 ± 微调 / 扫动）
 │       ├── MappingEditorView.swift   # CC 编号与连发设置
 │       ├── StudioOneGuideView.swift  # 链路图 + 分步配置 + 失败点
+│       ├── VoxMinusPanel.swift       # 伴奏消音插件的安装与说明面板
 │       ├── SettingsView.swift        # 悬浮窗 / 检测 / 虚拟源
 │       └── SupportView.swift         # 支持信息
 └── Tests/GuckeyTests/
     ├── CoreLogicTests.swift          # 归一化 / 带通 / 调性剖面 / Levenshtein
     ├── DecisionTests.swift           # 稳定化 / SQLite / 三级优先 / 云端数据表字段解析
     ├── CloudDiagnosticsTests.swift   # 权限错误码 / 配置完整性
-    └── MacroControlTests.swift       # CC 等分、12 档位、旧 JSON 兼容
+    └── MacroControlTests.swift       # CC 等分、12 档位、旧 JSON 兼容、实际发出的 CC 序列
 ```
 
 ---
@@ -227,7 +237,7 @@ chmod 600 ~/Library/Application\ Support/Guckey/CloudConfig.json
 
 ```bash
 swift build --disable-sandbox                 # Debug
-swift test  --disable-sandbox                 # 53 项单元测试
+swift test  --disable-sandbox                 # 58 项单元测试
 ./Scripts/package_dmg.sh                      # 通用二进制 + 签名 + DMG
 open "../Guckey-<version>.dmg"
 ```
@@ -243,7 +253,55 @@ open "../Guckey-<version>.dmg"
 
 ---
 
-## 6. 权限
+## 6. 伴奏消音：Guckey VoxMinus
+
+悬浮窗的「伴奏消音」按钮（`mic.slash` 图标）是一个**开关**：点亮就消音、熄灭就让插件旁路。
+安装与说明面板在菜单栏 `Guckey → 伴奏消音插件…`，负责把随 App 打包的 VST3 拷到
+`~/Library/Audio/Plug-Ins/VST3/`。
+
+**开关怎么传到宿主里的插件**：宿主的插入效果器收不到 MIDI，走不了 CC。
+Guckey 往 `~/Library/Application Support/Guckey/voxminus.state` 写 `1` / `0`，
+插件后台线程每 100 ms 读一次（音频线程只读一个 atomic，不做 IO）。
+不需要 MIDI 学习、不需要宿主配合、也不需要辅助功能权限。
+
+**插件是独立的效果器**，不参与 Guckey 的音频链路 —— 它插在宿主里放伴奏的那条轨道上，
+就地做中置声道消除。所以：
+
+- 延迟 = 0（逐采样 IIR，无前瞻、无分块，只有宿主自己的 buffer）
+- 不需要虚拟声卡，不需要改系统输出
+- Guckey 本身仍然只发 MIDI，不碰音频渲染
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| 消音强度 | 85% | 0 = 原样，100 = 完全压掉居中成分 |
+| 低频保护 | 240 Hz | 这以下完全不动。鼓的「力量感」在 150–300 Hz，太低会把鼓削软 |
+| 高频柔化 | 开 | 侧信号 6.5 kHz 以上搁架衰减 4.5 dB，人声走了镲片会刺 |
+
+**重建公式必须是减法** `L' = L - k·M`。早期版本写成 `L' = g·M + (2-g)·S`，
+而 `S` 本来就在 `L = M + S` 里，多加一份等于把侧信号放大到 2.4 倍 ——
+听感就是「薄、空、高频刺」。这是本插件踩过最大的坑。
+
+三段分频：低频（< 保护点）不动 / 中频（保护点…10 kHz）按强度全消，人声的都在这段 /
+高频（> 10 kHz）只消 55%，留一点空气感免得镲片孤立。
+低频保护用 8 阶 LR 而不是 4 阶：4 阶在 240 Hz 分频时，180 Hz 的鼓已经被削掉 2.4 dB。
+
+**适用与不适用**：人声站在正中间的流行 / 翻唱有效；偏左偏右的老录音、现场版无效
+（中间声道里根本没有歌声）。硬声像乐器会以反相出现在左右两侧，这是 M/S 数学的必然结果。
+
+源码在仓库 `VoxMinus/`（JUCE 8 + 纯 C++ DSP 内核）。`tests/dsp_test.cpp` 不依赖 JUCE / DAW，
+可直接验证 DSP：`clang++ -std=c++17 -O2 tests/dsp_test.cpp -o /tmp/vox_test && /tmp/vox_test`（10 项）。
+
+```bash
+./VoxMinus/Scripts/build_and_install.sh            # 编译 + 装到 VST3 目录 + 同步到 Resources/VoxMinus
+./VoxMinus/Scripts/build_and_install.sh --no-install   # 只编译
+```
+
+> JUCE 8 采用 **GPLv3 / 商业双许可**。分发编译产物属于「分发」，需要让插件遵守 GPLv3，
+> 或取得 JUCE 商业许可。仅自己使用不受影响。
+
+---
+
+## 7. 权限
 
 | 权限 | 何时需要 |
 |---|---|
@@ -255,7 +313,7 @@ open "../Guckey-<version>.dmg"
 
 ---
 
-## 7. 已知限制
+## 8. 已知限制
 
 - **MediaRemote 是私有框架**，通过 `dlopen` 使用；系统收紧时自动降级到 AppleScript 与窗口标题。
   （踩坑记录：block 必须存成类的存储属性，否则 Debug 构建会崩 `non-escaping closure has escaped`。）

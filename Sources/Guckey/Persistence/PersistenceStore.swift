@@ -32,6 +32,9 @@ final class SettingsStore {
         /// 启动时搬到 `cloudConfig` 后删除，避免出现两处配置。
         static let legacyCloudConfig = "guckey.supabase.json"
         static let stabilizer = "guckey.stabilizer.json"
+        /// 伴奏消音总开关。真正的跨进程信号写在 voxminus.state 文件里，
+        /// 这里只记住按钮的亮/灭状态。
+        static let voxMinusEnabled = "vta.voxminus.enabled"
         static let cloudTable = "guckey.cloud.table"
     }
 
@@ -142,6 +145,12 @@ final class SettingsStore {
     var broadcastAllChannels: Bool {
         get { boolValue(for: Key.broadcastAllChannels, default: false) }
         set { defaults.set(newValue, forKey: Key.broadcastAllChannels) }
+    }
+
+    /// 伴奏消音开关。默认开 —— 插件插上就工作，和它自己的默认一致。
+    var voxMinusEnabled: Bool {
+        get { boolValue(for: Key.voxMinusEnabled, default: true) }
+        set { defaults.set(newValue, forKey: Key.voxMinusEnabled) }
     }
 
     // MARK: 云端

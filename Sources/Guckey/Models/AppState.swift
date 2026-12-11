@@ -63,6 +63,18 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
         }
     }
 
+    /// 伴奏消音总开关。
+    ///
+    /// 它同时控制宿主里的 Guckey VoxMinus：Studio One 的插入效果器收不到 MIDI，
+    /// 所以走不了 CC。做法是往 `~/Library/Application Support/Guckey/voxminus.state`
+    /// 写 1 / 0，插件每 100 ms 读一次 —— 不需要 MIDI 学习，也不需要宿主配合。
+    @Published var voxMinusEnabled: Bool {
+        didSet {
+            settings.voxMinusEnabled = voxMinusEnabled
+            writeVoxMinusState()
+        }
+    }
+
     // MARK: 窗口外观
     @Published var isAlwaysOnTop: Bool {
         didSet {
@@ -104,6 +116,13 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
     private var sweepTimer: Timer?
     private var uiTimer: Timer?
     private var lastIntensitySend = Date.distantPast
+    /// 换歌时置位：下一次基调结果无条件重发 Root + Scale，不做「值没变就跳过」。
+    ///
+    /// 为什么要这么做：宏旋钮的位置只在收到 CC 时才更新，而 Guckey 看不到宿主里那个旋钮
+    /// 现在停在哪。一旦某次 Scale 没送到（宿主还没 Learn、S1 重启、插件被换），
+    /// 缓存里却记着「已发过 0」，于是后面每首歌都因为「值没变」被跳过 —— 表现就是
+    /// 调性一直是对的、Scale 一直不跟随。换歌时强发一次是最省事且确定有效的修法。
+    private var forceNextKeySend = false
 
     private lazy var macroStrategy = MacroCCStrategy(midi: midi) { [weak self] message in self?.log(message) }
     private lazy var intensityController = IntensityOutputController(midi: midi)
@@ -117,6 +136,7 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
         isFloatingVisible = SettingsStore.shared.floatingVisible
         demoMode = SettingsStore.shared.demoMode
         broadcastAllChannels = SettingsStore.shared.broadcastAllChannels
+        voxMinusEnabled = SettingsStore.shared.voxMinusEnabled
         cloudConfig = SettingsStore.shared.cloudConfig
         stabilizerConfig = SettingsStore.shared.stabilizerConfig
 
@@ -138,6 +158,8 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
         wireDecisionEngine()
         wireSyncManager()
         refreshLocalStores()
+        // 让插件一启动就跟按钮状态对齐，避免上次退出时留下的旧值继续生效。
+        writeVoxMinusState()
         log("Guckey 就绪：三级基调决策 + 宏控制 CC（Root #\(mapping.macro.rootCC) / Scale #\(mapping.macro.scaleCC)，通道 \(broadcastAllChannels ? "1–16 广播" : "\(mapping.macro.channel)")")
 
         // 0.12s ≈ 首帧 + 一次事件循环，用户已经能看到窗口再动手。
@@ -281,6 +303,7 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
     private func handleMediaChange(_ identity: SongIdentity?) {
         // 演示模式下由 SimulatedKeyDetector 提供曲目，避免被真实的「无播放」覆盖
         guard !demoMode else { return }
+        if identity != song { forceNextKeySend = true }
         song = identity
         decisionEngine.handleTrack(identity)
         if identity == nil {
@@ -300,7 +323,13 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
             status = .midiError
             return
         }
-        macroStrategy.apply(key: result.key, mapping: mapping)
+        if forceNextKeySend {
+            // 换歌：Root 和 Scale 都无条件重发一次，把宿主那侧的旋钮位置重新钉到当前基调。
+            forceNextKeySend = false
+            macroStrategy.resend(key: result.key, mapping: mapping)
+        } else {
+            macroStrategy.apply(key: result.key, mapping: mapping)
+        }
         status = .synced
         if result.source == .manual {
             log("已锁定手动基调：\(result.key.displayName)")
@@ -640,6 +669,30 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
 
     func toggleFloating() { WindowCoordinator.shared.toggleFloating() }
     func showMainWindow() { WindowCoordinator.shared.showMainWindow() }
+    /// 伴奏消音插件（Guckey VoxMinus）的安装与说明面板。
+    func showVoxMinusPanel() { WindowCoordinator.shared.showVoxMinusPanel() }
+
+    // MARK: 伴奏消音开关
+
+    /// 插件读的那个文件。路径必须和插件里 `VoxMinusProcessor::switchFile()` 完全一致。
+    private static var voxMinusStateURL: URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("Guckey", isDirectory: true)
+            .appendingPathComponent("voxminus.state")
+    }
+
+    func toggleVoxMinus() {
+        voxMinusEnabled.toggle()
+        log(voxMinusEnabled ? "伴奏消音已开启" : "伴奏消音已关闭（宿主内插件同步旁路）")
+    }
+
+    /// 把当前状态落到文件，插件端 100 ms 内跟随。
+    func writeVoxMinusState() {
+        guard let url = Self.voxMinusStateURL else { return }
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+                                                 withIntermediateDirectories: true)
+        try? Data((voxMinusEnabled ? "1" : "0").utf8).write(to: url, options: .atomic)
+    }
 
     func refreshLocalStores() {
         manualRecords = db.allManual()

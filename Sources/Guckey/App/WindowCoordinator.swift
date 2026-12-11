@@ -11,6 +11,7 @@ final class WindowCoordinator {
 
     private var floatingController: FloatingPanelController?
     private var mainWindow: NSWindow?
+    private var voxMinusWindow: NSWindow?
     private weak var appState: AppState?
 
     private init() {}
@@ -48,6 +49,28 @@ final class WindowCoordinator {
         createMainWindowIfNeeded()
         if activate { NSApp.activate(ignoringOtherApps: true) }
         mainWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    /// 「伴奏消音」面板：安装随附的 VST3 + 使用说明。重复点击只把已有窗口提到前面。
+    func showVoxMinusPanel() {
+        if let window = voxMinusWindow {
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
+        let host = NSHostingView(rootView: VoxMinusPanel())
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 470, height: 420),
+                              styleMask: [.titled, .closable],
+                              backing: .buffered,
+                              defer: false)
+        window.title = "伴奏消音 · Guckey VoxMinus"
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.setContentSize(host.fittingSize)
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        voxMinusWindow = window
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     private func createMainWindowIfNeeded() {

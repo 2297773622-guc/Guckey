@@ -2,6 +2,13 @@ import Foundation
 
 // MARK: - 基调输出策略（单一方案：宏控制 CC）
 
+/// 一条 CC 的出口。抽成协议只为可测：真机是 CoreMIDI，测试里换成记账用的假出口。
+protocol CCSink: AnyObject {
+    func sendCC(number: Int, value: Int, channel: Int)
+}
+
+extension MIDIController: CCSink {}
+
 protocol KeyOutputStrategy: AnyObject {
     /// 检测到新基调 / 用户手动更正时调用。值没变化时不重复发送。
     func apply(key: KeySignature, mapping: MIDIMapping)
@@ -27,7 +34,7 @@ enum MacroCCRole: String, CaseIterable, Identifiable {
 /// 噪声控制：只在值变化时发送（换调才发），同值连发用于对抗链路丢包。
 final class MacroCCStrategy: KeyOutputStrategy {
 
-    private let midi: MIDIController
+    private let midi: any CCSink
     private let log: (String) -> Void
 
     private var lastKey: KeySignature?
@@ -38,7 +45,7 @@ final class MacroCCStrategy: KeyOutputStrategy {
     /// 向全部 16 个通道广播，规避外部设备 / 宏控制的通道过滤。
     var broadcastAllChannels = true
 
-    init(midi: MIDIController, log: @escaping (String) -> Void) {
+    init(midi: any CCSink, log: @escaping (String) -> Void) {
         self.midi = midi
         self.log = log
     }

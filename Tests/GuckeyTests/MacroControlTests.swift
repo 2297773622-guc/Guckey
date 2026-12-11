@@ -235,4 +235,60 @@ final class MacroControlTests: XCTestCase {
         // 行程反向时同样成立
         XCTAssertEqual(KeyMIDIMapper.scaleValue(steps: 3, index: 1, low: 127, high: 0), 64)
     }
+
+    // MARK: 实际发出的 CC 序列
+
+    /// 记账用的假出口：只关心「发了哪几条、值是多少」。
+    private final class SpySink: CCSink {
+        var sent: [(number: Int, value: Int)] = []
+        func sendCC(number: Int, value: Int, channel: Int) {
+            sent.append((number, value))
+        }
+        func reset() { sent.removeAll() }
+    }
+
+    private func spyMapping() -> MIDIMapping {
+        var mapping = MIDIMapping()
+        mapping.macro.repeatCount = 1   // 关掉补发，避免测试里排队的延迟事件干扰断言
+        return mapping
+    }
+
+    /// 换歌时调式常常不变（大多数歌都是 Major），旧的「值没变就跳过」会让 Scale
+    /// 永远不再重发 —— 一旦宿主那侧脱节就自己纠不回来。换歌必须强发两条。
+    func testSongChangeAlwaysResendsBothCCs() {
+        let sink = SpySink()
+        let strategy = MacroCCStrategy(midi: sink) { _ in }
+        var mapping = spyMapping()
+        mapping.macro.rootCC = 20
+        mapping.macro.scaleCC = 22
+
+        // 第一首：G Major
+        strategy.apply(key: KeySignature(root: .G, mode: .major), mapping: mapping)
+        XCTAssertEqual(sink.sent.map(\.number), [20, 22], "首次应发 Root + Scale")
+
+        // 换一首同调式的歌：A Major。仅 apply（去重）应当只发 Root
+        sink.reset()
+        strategy.apply(key: KeySignature(root: .A, mode: .major), mapping: mapping)
+        XCTAssertEqual(sink.sent.map(\.number), [20], "同调式换歌，去重时只发 Root")
+
+        // 换歌时走 resend：两条都发，Scale 的值与上次相同也要发
+        sink.reset()
+        strategy.resend(key: KeySignature(root: .C, mode: .major), mapping: mapping)
+        XCTAssertEqual(sink.sent.map(\.number), [20, 22], "换歌重申必须补上 Scale")
+        XCTAssertEqual(sink.sent.last?.value, mapping.macro.majorValue, "Scale 应落在 Major 档")
+    }
+
+    func testModeChangeEmitsOnlyScaleCC() {
+        let sink = SpySink()
+        let strategy = MacroCCStrategy(midi: sink) { _ in }
+        let mapping = spyMapping()
+
+        strategy.apply(key: KeySignature(root: .A, mode: .major), mapping: mapping)
+        sink.reset()
+
+        // 同一个根音换成 Minor：Root 不该动，只发 Scale
+        strategy.apply(key: KeySignature(root: .A, mode: .minor), mapping: mapping)
+        XCTAssertEqual(sink.sent.map(\.number), [mapping.macro.scaleCC], "只应发 Scale")
+        XCTAssertEqual(sink.sent.last?.value, mapping.macro.minorValue)
+    }
 }

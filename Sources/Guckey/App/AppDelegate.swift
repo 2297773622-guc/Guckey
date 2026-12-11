@@ -83,6 +83,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                       action: #selector(showSupport(_:)),
                                       keyEquivalent: "")
         support.target = self
+        let vox = appMenu.addItem(withTitle: "伴奏消音插件…",
+                                  action: #selector(showVoxMinus(_:)),
+                                  keyEquivalent: "")
+        vox.target = self
         let website = appMenu.addItem(withTitle: "前往官网",
                                       action: #selector(openWebsite(_:)),
                                       keyEquivalent: "")
@@ -240,6 +244,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .credits: credits
         ])
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    // MARK: 伴奏消音插件
+
+    @objc private func showVoxMinus(_ sender: Any?) {
+        appState.showVoxMinusPanel()
     }
 
     // MARK: 联系支持

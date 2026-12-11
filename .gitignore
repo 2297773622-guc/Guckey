@@ -20,6 +20,11 @@ DerivedData/
 # 本地云端凭据（模板见 Resources/CloudConfig.example.json）
 CloudConfig.json
 
+# VoxMinus 插件：编译产物与第三方依赖不入库
+VoxMinus/JUCE/
+VoxMinus/build/
+Resources/VoxMinus/
+
 # 编辑器
 .idea/
 .vscode/

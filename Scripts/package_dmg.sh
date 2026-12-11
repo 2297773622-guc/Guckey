@@ -37,6 +37,14 @@ if [[ -f "$PROJECT_DIR/Resources/CloudConfig.json" ]]; then
 else
     echo "⚠️ 未找到 Resources/CloudConfig.json，包内云端库将显示「未配置」"
 fi
+# 随附的 VST3（伴奏消音）。没有就跳过，不影响主程序打包。
+if [[ -d "$PROJECT_DIR/Resources/VoxMinus" ]]; then
+    mkdir -p "$APP/Contents/Resources/VoxMinus"
+    cp -R "$PROJECT_DIR/Resources/VoxMinus/." "$APP/Contents/Resources/VoxMinus/"
+    echo "    随附插件：$(ls "$APP/Contents/Resources/VoxMinus")"
+else
+    echo "⚠️ 未找到 Resources/VoxMinus，包内将不含伴奏消音插件（见 VoxMinus/）"
+fi
 cp "$BIN" "$APP/Contents/MacOS/Guckey"
 chmod 755 "$APP/Contents/MacOS/Guckey"
 printf 'APPL????' > "$APP/Contents/PkgInfo"

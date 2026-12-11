@@ -29,6 +29,10 @@ struct FloatingView: View {
     /// 深色面板上的次要文字：钉死白色透明度，不跟随系统明暗。
     private static let dimText = Color.white.opacity(0.72)
 
+    /// 开关亮起时用 Guckey VoxMinus 插件面板的薄荷绿（#4ED8C3），两边同一个视觉语言。
+    private static let onFill = Color(red: 0.306, green: 0.847, blue: 0.765)
+    private static let onIcon = Color(red: 0.09, green: 0.10, blue: 0.13)
+
 
     var body: some View {
         VStack(spacing: 0) {
@@ -239,6 +243,13 @@ struct FloatingView: View {
             iconButton("arrow.up.left.and.arrow.down.right", help: "展开主窗口") {
                 appState.showMainWindow()
             }
+            toggleButton("mic.slash",
+                         isOn: appState.voxMinusEnabled,
+                         help: appState.voxMinusEnabled
+                             ? "伴奏消音：已开启（点击关闭）"
+                             : "伴奏消音：已关闭（点击开启）") {
+                appState.toggleVoxMinus()
+            }
             Spacer()
             Text(appState.keySource?.shortLabel ?? "WAIT")
                 .font(.system(size: 9, weight: .bold, design: .monospaced))
@@ -259,6 +270,23 @@ struct FloatingView: View {
                 .font(.system(size: 12, weight: .semibold))
                 .frame(width: 26, height: 22)
                 .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.07)))
+        }
+        .help(help)
+    }
+
+    /// 能点亮 / 熄灭的开关按钮。
+    /// 亮 = 薄荷绿实底 + 深色图标，熄灭 = 和别的按钮一样；状态一眼可辨，不用再靠一个圆点。
+    private func toggleButton(_ name: String, isOn: Bool, help: String,
+                              action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: name)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(isOn ? FloatingView.onIcon : .white)
+                .frame(width: 26, height: 22)
+                .background(
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(isOn ? FloatingView.onFill : Color.white.opacity(0.07))
+                )
         }
         .help(help)
     }

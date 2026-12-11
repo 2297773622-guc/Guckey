@@ -358,6 +358,17 @@
     width:4px;height:4px;border-radius:50%;background:var(--dim-2);
   }
   .rel-note{font-size:13.5px;color:var(--dim-2)}
+  .rel-more .rel-row{border-bottom:1px solid var(--line)}
+  .rel-toggle{
+    display:flex;width:100%;align-items:center;justify-content:center;gap:7px;
+    padding:15px 26px;cursor:pointer;
+    font:inherit;font-size:13px;color:var(--dim);
+    background:none;border:none;
+    transition:color .2s ease;
+  }
+  .rel-toggle:hover{color:var(--text)}
+  .rel-toggle .chev{transition:transform .25s ease;opacity:.75}
+  .rel-toggle[aria-expanded="true"] .chev{transform:rotate(180deg)}
   .rel-link{
     display:inline-flex;align-items:center;gap:6px;
     font-size:13px;color:var(--dim);
@@ -482,6 +493,9 @@
     }
     .dl-cta .btn{width:100%}
     .rel-row{grid-template-columns:1fr;gap:12px;padding:20px 22px;align-items:start}
+    .rel-toggle{padding:14px 22px}
+    .rel-more .rel-row{padding-top:20px}
+    .rel-more .rel-row .rel-note{margin-top:-2px}
     .rel-link{justify-self:start}
     .foot{flex-direction:column;align-items:flex-start}
     .keys{gap:4px}
@@ -530,7 +544,7 @@
 <header class="hero" id="top">
   <div class="wrap hero-grid">
     <div>
-      <span class="badge"><span class="dot-live"></span>v1.3.0 · macOS 13+ · Apple Silicon 与 Intel</span>
+      <span class="badge"><span class="dot-live"></span>v1.3.3 · macOS 13+ · Apple Silicon 与 Intel</span>
       <h1>让修音插件的基调<br><span class="grad">跟着歌一起动。</span></h1>
       <p class="lede">
         Guckey 检测当前播放歌曲的基调，编码成三条 MIDI CC，推给 Studio One 的宏控制器旋钮，
@@ -539,7 +553,7 @@
         <b>完全不参与音频渲染链路</b>。
       </p>
       <div class="hero-cta">
-        <a class="btn btn-primary" href="assets/Guckey-1.3.0.dmg" download>下载 Guckey · 2.3 MB <svg class="arrow" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v13M6 11l6 6 6-6"/></svg></a>
+        <a class="btn btn-primary" href="assets/Guckey-1.3.3.dmg" download>下载 Guckey · 3.8 MB <svg class="arrow" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v13M6 11l6 6 6-6"/></svg></a>
         <a class="btn" href="#how">看它怎么工作 <svg class="arrow" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h13M13 6l6 6-6 6"/></svg></a>
       </div>
       <div class="hero-meta">
@@ -701,19 +715,19 @@
             <img src="assets/icon.png" alt="Guckey 图标">
             <div>
               <div class="t">Guckey</div>
-              <div class="s">v1.3.0 · 最新版本</div>
+              <div class="s">v1.3.3 · 最新版本</div>
             </div>
           </div>
           <p class="desc">基调检测 + 三级决策 + 三条 MIDI CC 输出，控制台与悬浮窗共用一个状态源。</p>
           <div class="dl-specs">
             <span class="spec">macOS 13.0 或更新</span>
             <span class="spec">Apple Silicon + Intel</span>
-            <span class="spec">2.3 MB</span>
+            <span class="spec">3.8 MB</span>
             <span class="spec">.dmg</span>
           </div>
         </div>
         <div class="dl-cta">
-          <a class="btn btn-primary" href="assets/Guckey-1.3.0.dmg" download>下载 .dmg <svg class="arrow" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v13M6 11l6 6 6-6"/></svg></a>
+          <a class="btn btn-primary" href="assets/Guckey-1.3.3.dmg" download>下载 .dmg <svg class="arrow" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v13M6 11l6 6 6-6"/></svg></a>
         </div>
       </div>
     </div>
@@ -721,10 +735,18 @@
     <!-- 版本记录 -->
     <div class="rel rv">
       <div class="rel-row">
-        <div class="rel-v">v1.3.0<span class="rel-badge">最新</span></div>
+        <div class="rel-v">v1.3.3<span class="rel-badge">最新</span></div>
+        <ul class="rel-list">
+          <li>新增实时伴奏消音功能</li>
+          <li>修复偶现的 scale 参数调整异常问题</li>
+        </ul>
+      </div>
+      <div class="rel-row">
+        <div class="rel-v dim">v1.3.0<span class="rel-badge old">历史版本</span></div>
         <ul class="rel-list">
           <li>优化悬浮窗歌曲信息的显示</li>
         </ul>
+        <a class="rel-link" href="assets/Guckey-1.3.0.dmg" download>下载 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v13M6 11l6 6 6-6"/></svg></a>
       </div>
       <div class="rel-row">
         <div class="rel-v dim">v1.2.3<span class="rel-badge old">历史版本</span></div>
@@ -734,11 +756,18 @@
         </ul>
         <a class="rel-link" href="assets/Guckey-1.2.3.dmg" download>下载 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v13M6 11l6 6 6-6"/></svg></a>
       </div>
-      <div class="rel-row">
-        <div class="rel-v dim">v1.2.2<span class="rel-badge old">历史版本</span></div>
-        <div class="rel-note">2.2 MB · 保留供需要回退的用户下载</div>
-        <a class="rel-link" href="assets/Guckey-1.2.2.dmg" download>下载 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v13M6 11l6 6 6-6"/></svg></a>
+      <div class="rel-more" id="moreVersions" hidden>
+        <div class="rel-row">
+          <div class="rel-v dim">v1.2.2<span class="rel-badge old">历史版本</span></div>
+          <div class="rel-note">2.2 MB · 保留供需要回退的用户下载</div>
+          <a class="rel-link" href="assets/Guckey-1.2.2.dmg" download>下载 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v13M6 11l6 6 6-6"/></svg></a>
+        </div>
       </div>
+      <button class="rel-toggle" type="button" aria-expanded="false" aria-controls="moreVersions">
+        <span>查看更多历史版本</span>
+        <svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+      </button>
+    </div>
     </div>
 
     <div class="note rv">
@@ -911,6 +940,18 @@
       }
     });
   });
+
+  // 历史版本折叠
+  var relToggle = document.querySelector('.rel-toggle');
+  var relMore = document.getElementById('moreVersions');
+  if (relToggle && relMore) {
+    relToggle.addEventListener('click', function(){
+      var open = relToggle.getAttribute('aria-expanded') === 'true';
+      relToggle.setAttribute('aria-expanded', String(!open));
+      relMore.hidden = open;
+      relToggle.querySelector('span').textContent = open ? '查看更多历史版本' : '收起历史版本';
+    });
+  }
 
   // 十二音级装饰：缓慢轮换高亮
   var keys = document.querySelectorAll('#keys span');
