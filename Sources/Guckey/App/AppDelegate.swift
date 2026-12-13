@@ -58,6 +58,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setupStatusItem()
         setupHotKey()
         appState.bootstrap()
+
+        // 发布前自检用：`GUCKEY_SELFTEST_QUIT_AFTER=15 ./Guckey.app/Contents/MacOS/Guckey`
+        // 会让 App 在 15 s 后走**正常**退出流程（applicationWillTerminate → shutdown），
+        // 用来验证常驻 perl 子进程是否被回收。不设这个环境变量时完全不生效。
+        if let raw = ProcessInfo.processInfo.environment["GUCKEY_SELFTEST_QUIT_AFTER"],
+           let seconds = Double(raw), seconds > 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+                NSLog("[Guckey] 自检：\(Int(seconds))s 后自动退出")
+                NSApp.terminate(nil)
+            }
+        }
     }
 
     /// 关掉主窗口不退出 App —— 悬浮窗是常驻工具，主窗口只是控制台。

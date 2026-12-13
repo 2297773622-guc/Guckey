@@ -12,7 +12,7 @@
 ## 1. 核心逻辑：三级基调决策
 
 ```
-媒体信息（MediaRemote / AppleScript / 窗口标题）
+媒体信息（流媒体适配器 / MediaRemote / AppleScript / 窗口标题）
         │  SongIdentityNormalizer → [歌手]_[歌名]
         ▼
 ┌───────────────────────────────────────────────────────┐
@@ -56,6 +56,37 @@ Studio One 外部设备 → 宏旋钮 → 插件 Key / Scale
 - **反向键**：窗口标题无法判断「歌名 - 歌手」还是「歌手 - 歌名」时，命中查询会同时试 `歌手_歌名` 与 `歌名_歌手`。
 - **模糊匹配**：Levenshtein 编辑距离，容差随长度放宽（≤4 字容 1，≤12 字容 2，更长按 1/6）。
 
+### 媒体接入（v1.3.4 起：perl 托管 adapter）
+
+macOS 15.4 起 `mediaremoted` 对第三方进程加了签名校验：`MRMediaRemoteGetNowPlayingInfo`
+的符号还在、也照样回调，但给的是空字典或 `Operation not permitted`
+（`kMRMediaRemoteFrameworkErrorDomain`, Code 3）。私有 entitlement
+`com.apple.mediaremote.now-playing-read-access` 会被 AMFI / taskgated 拒绝（status 137），
+普通开发者签不进去 —— 所以**别再往那条路上投入**。
+
+现在的主链路租用 Apple 自带进程：
+
+```
+Guckey ──spawn──> /usr/bin/perl（Apple 签名，com.apple.perl）
+                    └─ dlopen MediaRemoteAdapter.framework
+                         └─ MediaRemote（由 perl 的签名身份去读）
+                              └─ stdout: 一行一条 JSON
+Guckey <── 管道读 JSON 行 ──┘
+```
+
+- **启动自检**：先跑一次 `perl … test`（带 `MediaRemoteAdapterTestClient`），exit 0 才开 stream；
+  失败直接标记降级，走 AppleScript → 窗口标题。
+- **事件驱动**：`stream --no-diff --debounce=300 --no-artwork`，切歌 / 暂停 / 播放进度都会推一条，
+  不再 2 秒轮询。`--no-artwork` 是因为封面是几百 KB base64，Guckey 不显示封面。
+- **静默兜底**：播放中的曲目 `elapsedTime` 每秒变一次，若 45 s 没有事件，用一次 `perl … get`
+  确认「是暂停，还是播放器已经退出」，避免界面挂着幽灵曲目。
+- **可用性判定**：`MediaRemoteBridge.isAvailable` 不再只看 `dlsym`。真机上新系统符号恒在，
+  旧写法让界面永远显示「MediaRemote（无曲目）」，掩盖降级事实。现在改为连续 3 次拿到空数据
+  才判定不可用，并据此显示「降级」。
+- **子进程生命周期**：perl 是常驻进程，**不会自己退出**。`applicationWillTerminate → shutdown()`
+  会 SIGTERM，0.8 s 内没死就 SIGKILL；万一 App 被 `kill -9` / 崩溃，残留的孤儿（`ppid == 1`）
+  会在下次启动时被 `sweepOrphans()` 用 `sysctl` 扫出来清掉。
+
 ---
 
 ## 2. 项目结构
@@ -64,12 +95,16 @@ Studio One 外部设备 → 宏旋钮 → 插件 Key / Scale
 Guckey/
 ├── .gitignore                        # 排除 .build / dist / CloudConfig.json
 ├── Package.swift                     # SwiftPM，链接 libsqlite3
+├── ThirdParty/
+│   └── mediaremote-adapter/          # ungive/mediaremote-adapter 源码副本（BSD-3），见其 NOTICE.md
 ├── Resources/
 │   ├── Info.plist                    # 名称 / 版本 / 权限说明
 │   ├── AppIcon.icns                  # 手绘源图（1024 → 840 内容 + 92 留白）
 │   ├── CloudConfig.example.json      # 云端连接参数模板（真实凭据不入库）
+│   ├── MediaRemoteAdapter/           # 适配器编译产物（不入库，由 build_adapter.sh 生成）
 │   └── VoxMinus/                     # 编译好的 VST3（由 VoxMinus/ 构建生成，不入库）
 ├── Scripts/
+│   ├── build_adapter.sh              # 编译 MediaRemoteAdapter.framework（可 --install）
 │   └── package_dmg.sh                # 通用二进制 + 签名 + DMG
 ├── VoxMinus/                         # 伴奏消音插件（C++ / JUCE，独立构建）
 │   ├── CMakeLists.txt                # VST3 + Standalone；JUCE 缺失时自动拉取
@@ -87,7 +122,8 @@ Guckey/
 │   │   ├── FloatingPanelController.swift # 顶边锚定的悬停展开、位置持久化
 │   │   └── GlobalHotKey.swift        # ⌥⌘K
 │   ├── Media/
-│   │   ├── MediaMonitor.swift        # MediaRemote 桥接 + AppleScript + 窗口标题降级
+│   │   ├── MediaMonitor.swift        # 来源优先级编排：适配器 → MediaRemote → AppleScript → 窗口标题
+│   │   ├── MediaRemoteAdapterClient.swift # perl 托管 MediaRemoteAdapter.framework（JSON 行流）
 │   │   └── SongIdentityNormalizer.swift # [歌手]_[歌名] 归一化 + Levenshtein
 │   ├── Storage/
 │   │   └── KeyDatabase.swift         # SQLite：manual_keys / cloud_keys / auto_keys / sync_state
@@ -127,6 +163,7 @@ Guckey/
     ├── CoreLogicTests.swift          # 归一化 / 带通 / 调性剖面 / Levenshtein
     ├── DecisionTests.swift           # 稳定化 / SQLite / 三级优先 / 云端数据表字段解析
     ├── CloudDiagnosticsTests.swift   # 权限错误码 / 配置完整性
+    ├── MediaAdapterTests.swift        # adapter JSON 解析 / 可用性判定 / 资源定位
     └── MacroControlTests.swift       # CC 等分、12 档位、旧 JSON 兼容、实际发出的 CC 序列
 ```
 
@@ -237,18 +274,28 @@ chmod 600 ~/Library/Application\ Support/Guckey/CloudConfig.json
 
 ```bash
 swift build --disable-sandbox                 # Debug
-swift test  --disable-sandbox                 # 58 项单元测试
+swift test  --disable-sandbox                 # 74 项单元测试
+./Scripts/build_adapter.sh                    # 编译 MediaRemote 适配器（首次打包前跑一次）
 ./Scripts/package_dmg.sh                      # 通用二进制 + 签名 + DMG
 open "../Guckey-<version>.dmg"
 ```
 
 - `--disable-sandbox`：SwiftPM 生成 manifest 时偶发 `sandbox_apply` 失败，与本工程代码无关。
 - 打包脚本从 `Resources/Info.plist` 读版本号，产出 `Guckey-<version>.dmg`（universal，已 ad-hoc / 开发证书签名）。
+- `build_adapter.sh` 的产物在 `Resources/MediaRemoteAdapter/`（不入库）；`package_dmg.sh` 缺它会**继续打包**并打印警告，
+  只是 App 内「媒体来源」会自动降级到 AppleScript / 窗口标题。
 
 ### 调试
 
 ```bash
 .build/debug/Guckey -vta.detector.demo YES   # 演示模式：假曲目 + 假检测，走完整三级链路
+
+# swift build 直接跑时，适配器从 App Support 找；先装一份
+./Scripts/build_adapter.sh --install
+
+# 发布前自检：App 在 N 秒后走正常退出流程，用来确认常驻 perl 子进程被回收
+GUCKEY_SELFTEST_QUIT_AFTER=15 /Applications/Guckey.app/Contents/MacOS/Guckey
+pgrep -lf mediaremote-adapter.pl             # 应当没有任何输出
 ```
 
 ---
@@ -307,7 +354,8 @@ Guckey 往 `~/Library/Application Support/Guckey/voxminus.state` 写 `1` / `0`�
 |---|---|
 | 屏幕录制 | 模式 B（ScreenCaptureKit 系统音频）首次运行 |
 | 麦克风 | 模式 A（麦克风 / 线路输入） |
-| 自动化（Apple Events） | MediaRemote 被系统限制时，从 Music / Spotify 读取曲目 |
+| 自动化（Apple Events） | 仅在自动降级到 AppleScript 时，从 Music / Spotify 读取曲目 |
+| 辅助功能 | 不需要。媒体接入走 perl + 管道，不碰辅助功能、不碰屏幕录制 |
 
 音频只进 DSP，不录制、不上传、不进入输出链路。
 
@@ -315,7 +363,10 @@ Guckey 往 `~/Library/Application Support/Guckey/voxminus.state` 写 `1` / `0`�
 
 ## 8. 已知限制
 
-- **MediaRemote 是私有框架**，通过 `dlopen` 使用；系统收紧时自动降级到 AppleScript 与窗口标题。
+- **MediaRemote 是私有框架**，通过 `dlopen` 使用。macOS 15.4+ 直连失效（返回空字典 / Code 3），
+  v1.3.4 起改由 `perl` 托管 `MediaRemoteAdapter.framework` 代读（见 §1「媒体接入」）。
+  这条路径本质是**租用 Apple 签名进程**，Apple 一旦收紧会再次失效 —— 届时会自动回退到
+  AppleScript / 窗口标题，功能降级但不崩。
   （踩坑记录：block 必须存成类的存储属性，否则 Debug 构建会崩 `non-escaping closure has escaped`。）
 - **窗口标题兜底**无法确定歌手/歌名顺序，靠反向键与模糊匹配兜住，个别歌曲可能匹配不到，用一次手动更正即可永久修正。
 - 云端只读：Guckey 启动时全量拉一次，云端表里的改动要点「云端库 → 全量刷新」才生效；

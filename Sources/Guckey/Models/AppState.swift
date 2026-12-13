@@ -194,7 +194,8 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
             DispatchQueue.main.async { self?.handleMediaChange(identity) }
         }
         mediaMonitor.start()
-        mediaSourceLabel = mediaMonitor.isMediaRemoteAvailable ? "MediaRemote" : "降级（AppleScript / 窗口标题）"
+        // 首选来源：流媒体适配器（perl 托管）> MediaRemote 直连 > 降级链路。
+        mediaSourceLabel = mediaMonitor.preferredSourceLabel
 
         rebuildDetector()
         reapplyKey()

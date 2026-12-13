@@ -45,6 +45,23 @@ if [[ -d "$PROJECT_DIR/Resources/VoxMinus" ]]; then
 else
     echo "⚠️ 未找到 Resources/VoxMinus，包内将不含伴奏消音插件（见 VoxMinus/）"
 fi
+# 随附的 MediaRemote 适配器（v1.3.4 起读「正在播放」的主链路）。
+# framework 交给 /usr/bin/perl dlopen，脚本与自检客户端放 Resources；
+# 缺了不影响启动，只是自动降级回 AppleScript / 窗口标题。
+ADAPTER_DIR="$PROJECT_DIR/Resources/MediaRemoteAdapter"
+if [[ -d "$ADAPTER_DIR/MediaRemoteAdapter.framework" && -f "$ADAPTER_DIR/mediaremote-adapter.pl" ]]; then
+    mkdir -p "$APP/Contents/Frameworks"
+    cp -R "$ADAPTER_DIR/MediaRemoteAdapter.framework" "$APP/Contents/Frameworks/"
+    cp "$ADAPTER_DIR/mediaremote-adapter.pl" "$APP/Contents/Resources/"
+    chmod 755 "$APP/Contents/Resources/mediaremote-adapter.pl"
+    if [[ -f "$ADAPTER_DIR/MediaRemoteAdapterTestClient" ]]; then
+        cp "$ADAPTER_DIR/MediaRemoteAdapterTestClient" "$APP/Contents/Resources/"
+        chmod 755 "$APP/Contents/Resources/MediaRemoteAdapterTestClient"
+    fi
+    echo "    随附适配器：$(cd "$APP/Contents/Frameworks" && ls) / mediaremote-adapter.pl"
+else
+    echo "⚠️ 未找到 Resources/MediaRemoteAdapter，包内不含流媒体适配器（先跑 ./Scripts/build_adapter.sh）"
+fi
 cp "$BIN" "$APP/Contents/MacOS/Guckey"
 chmod 755 "$APP/Contents/MacOS/Guckey"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
@@ -58,6 +75,11 @@ else
     echo "⚠️ 钥匙串未找到证书「$SIGN_IDENTITY」，降级为 ad-hoc 签名"
 fi
 xattr -cr "$APP"
+# Resources 里的可执行文件不会被 --deep 扫到，单独签一次（未签名的 Mach-O 在
+# 首次运行/被 Gatekeeper 评估时会被拦；ad-hoc 也不如统一身份干净）。
+if [[ -f "$APP/Contents/Resources/MediaRemoteAdapterTestClient" ]]; then
+    codesign --force --sign "$IDENTITY" --timestamp=none "$APP/Contents/Resources/MediaRemoteAdapterTestClient"
+fi
 # 公证（notarization）要求 app 启用 hardened runtime；本地开发签名不需要。
 # 不用数组展开：macOS 自带 bash 3.2 在 set -u 下展开空数组会报 unbound variable。
 if [[ "${HARDENED_RUNTIME:-0}" == "1" ]]; then

@@ -25,6 +25,9 @@ VoxMinus/JUCE/
 VoxMinus/build/
 Resources/VoxMinus/
 
+# MediaRemote Adapter：源码在 ThirdParty/，这里只有编译产物
+Resources/MediaRemoteAdapter/
+
 # 编辑器
 .idea/
 .vscode/
