@@ -117,17 +117,19 @@ private struct OverviewTab: View {
             Text("三级决策").font(.headline)
 
             ForEach(KeySource.allCases) { source in
+                let stage = stageStatus(for: source)
                 HStack(spacing: 8) {
                     Circle()
                         .fill(KeySourceStyle.color(source))
                         .frame(width: 8, height: 8)
-                        .opacity(appState.keySource == source ? 1 : 0.25)
+                        .opacity(dotOpacity(for: stage.phase))
                     Text("\(source.priority + 1). \(source.label)")
-                        .font(.caption.weight(appState.keySource == source ? .semibold : .regular))
+                        .font(.caption.weight(stage.phase == .hit ? .semibold : .regular))
+                        .foregroundColor(stage.phase == .hit ? .primary : .secondary)
                         .frame(width: 76, alignment: .leading)
-                    Text(source.explanation)
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
+                    Text(stage.text)
+                        .font(.caption2.weight(stage.phase == .hit ? .medium : .regular))
+                        .foregroundColor(stage.phase == .hit ? .primary : .secondary)
                         .lineLimit(1)
                     Spacer(minLength: 0)
                 }
@@ -154,6 +156,26 @@ private struct OverviewTab: View {
         }
         .padding(16)
         .background(RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.045)))
+    }
+
+    /// 每一级在当前真实情况下的状态文字（命中 / 未命中 / 跳过 / 分析中）。
+    private func stageStatus(for source: KeySource) -> DecisionStageStatus {
+        source.liveStatus(
+            active: appState.keySource,
+            hasSong: appState.song != nil,
+            isDetectionPaused: appState.isDetectionPaused,
+            silenceRemaining: appState.stabilizerSnapshot.silenceRemaining,
+            sampleCount: appState.stabilizerSnapshot.sampleCount,
+            isAICacheHit: appState.keySource == .ai && appState.decisionDetail.contains("自动缓存")
+        )
+    }
+
+    private func dotOpacity(for phase: DecisionStagePhase) -> Double {
+        switch phase {
+        case .hit: return 1
+        case .analyzing: return 0.85
+        case .skipped, .missed, .idle: return 0.25
+        }
     }
 
     private var controlCard: some View {

@@ -141,10 +141,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                     action: #selector(openMainWindow(_:)),
                                     keyEquivalent: "")
         openMain.target = self
-        let website = menu.addItem(withTitle: "前往官网",
-                                   action: #selector(openWebsite(_:)),
-                                   keyEquivalent: "")
-        website.target = self
+        // 「前往官网」只保留在左上角应用菜单（buildMainMenu），状态栏菜单不放。
         menu.addItem(NSMenuItem.separator())
         let quit = menu.addItem(withTitle: "退出",
                                 action: #selector(NSApplication.terminate(_:)),

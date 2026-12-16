@@ -145,6 +145,8 @@ enum KeySource: String, Codable, CaseIterable, Identifiable {
         }
     }
 
+    /// 静态说明：只描述「这一级是什么」，不反映当前是否命中。
+    /// 用于悬浮窗的兜底文案与 `KeyResult.detail` 缺省值。
     var explanation: String {
         switch self {
         case .manual: return "本地手动记录命中，基调已锁定，不再接受云端 / AI 的波动"
@@ -152,6 +154,85 @@ enum KeySource: String, Codable, CaseIterable, Identifiable {
         case .ai: return "前两级未命中，由实时音频分析给出（已过稳定化）"
         }
     }
+
+    /// 概览页「三级决策」卡片每一行的实时状态。
+    ///
+    /// 以前这里显示的是 `explanation`（静态定义），不管实际有没有命中都写着「命中…」，
+    /// 看起来像三条都生效了。现在按真实情况给出「已命中 / 未命中 / 跳过 / 分析中 / 等待」。
+    func liveStatus(active: KeySource?,
+                    hasSong: Bool,
+                    isDetectionPaused: Bool = false,
+                    silenceRemaining: Double = 0,
+                    sampleCount: Int = 0,
+                    isAICacheHit: Bool = false) -> DecisionStageStatus {
+        switch self {
+        case .manual:
+            if active == .manual {
+                return .init(phase: .hit, text: "已命中 · 本地手动记录，基调已锁定")
+            }
+            if !hasSong {
+                return .init(phase: .idle, text: "等待媒体信息…")
+            }
+            return .init(phase: .missed, text: "未命中 · 本地没有这首歌的手动记录")
+
+        case .cloud:
+            if active == .cloud {
+                return .init(phase: .hit, text: "已命中 · 云端曲库缓存，已锁定")
+            }
+            if active == .manual {
+                return .init(phase: .skipped, text: "跳过 · 已被手动记录锁定")
+            }
+            if !hasSong {
+                return .init(phase: .idle, text: "等待媒体信息…")
+            }
+            if active == .ai {
+                return .init(phase: .missed, text: "未命中 · 已交由 AI 实时分析")
+            }
+            return .init(phase: .missed, text: "未命中 · 云端曲库没有这首歌")
+
+        case .ai:
+            if active == .ai {
+                if isAICacheHit {
+                    return .init(phase: .hit, text: "已命中 · AI 自动缓存（上次稳定结果）")
+                }
+                return .init(phase: .hit, text: "已命中 · 实时音频分析（已过稳定化）")
+            }
+            if active == .manual || active == .cloud {
+                return .init(phase: .skipped, text: "未启用 · 前两级已锁定")
+            }
+            if !hasSong {
+                return .init(phase: .idle, text: "等待媒体信息…")
+            }
+            if isDetectionPaused {
+                return .init(phase: .idle, text: "已暂停检测")
+            }
+            if silenceRemaining > 0 {
+                return .init(phase: .analyzing,
+                             text: String(format: "分析中 · 切歌静默期剩余 %.0f s", ceil(silenceRemaining)))
+            }
+            return .init(phase: .analyzing, text: "分析中 · 已采 \(sampleCount) 帧，等待稳定")
+        }
+    }
+}
+
+// MARK: - 三级决策行的实时状态
+
+enum DecisionStagePhase: Equatable {
+    /// 本级命中，当前基调由它给出。
+    case hit
+    /// 被更高优先级挡住，没有参与。
+    case skipped
+    /// 查过了，但这一级没有这首歌。
+    case missed
+    /// 正在分析（AI）。
+    case analyzing
+    /// 没有媒体信息 / 检测暂停。
+    case idle
+}
+
+struct DecisionStageStatus: Equatable {
+    let phase: DecisionStagePhase
+    let text: String
 }
 
 // MARK: - 歌曲标识（归一化）

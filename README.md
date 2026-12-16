@@ -274,7 +274,7 @@ chmod 600 ~/Library/Application\ Support/Guckey/CloudConfig.json
 
 ```bash
 swift build --disable-sandbox                 # Debug
-swift test  --disable-sandbox                 # 74 项单元测试
+swift test  --disable-sandbox                 # 81 项单元测试
 ./Scripts/build_adapter.sh                    # 编译 MediaRemote 适配器（首次打包前跑一次）
 ./Scripts/package_dmg.sh                      # 通用二进制 + 签名 + DMG
 open "../Guckey-<version>.dmg"
