@@ -6,6 +6,8 @@ import SwiftUI
 /// 宏旋钮是宿主参数，所以能 MIDI Learn；插件不必接收 MIDI，Key/Scale 也不必是 automation 参数。
 struct MacroControlView: View {
     @EnvironmentObject private var appState: AppState
+    /// 扫动（Learn）针对哪一条轨道：每条轨道的宏旋钮要学自己那一组 CC。
+    @State private var sweepGroupIndex: Int = 1
 
     var body: some View {
         ScrollView {
@@ -52,16 +54,21 @@ struct MacroControlView: View {
             HStack(spacing: 12) {
                 valueTile(title: "Root",
                           value: appState.rootCCValue,
-                          detail: "CC#\(appState.mapping.macro.rootCC) · \(appState.currentKey.root.symbol)")
+                          detail: "\(rootCCList) · \(appState.currentKey.root.symbol)")
                 if appState.mapping.macro.sendScale {
                     valueTile(title: "Scale",
                               value: appState.scaleCCValue,
-                              detail: "CC#\(appState.mapping.macro.scaleCC) · \(appState.currentKey.mode.chinese)")
+                              detail: "\(scaleCCList) · \(appState.currentKey.mode.chinese)")
                 }
                 VStack(alignment: .leading, spacing: 6) {
                     Text("通道").font(.caption2).foregroundColor(.secondary)
                     Text(appState.broadcastAllChannels ? "1–16 广播" : "\(appState.mapping.macro.channel)")
                         .font(.system(size: 13, weight: .medium, design: .monospaced))
+                    Text(appState.mapping.enabledTrackCount > 1
+                         ? "同时控制 \(appState.mapping.enabledTrackCount) 条轨道"
+                         : "单轨")
+                        .font(.caption2)
+                        .foregroundColor(appState.mapping.enabledTrackCount > 1 ? .cyan : .secondary)
                     if let note = appState.lastCalibrationValue {
                         Text(note).font(.caption2).foregroundColor(.cyan)
                             .fixedSize(horizontal: false, vertical: true)
@@ -69,8 +76,10 @@ struct MacroControlView: View {
                 }
                 Spacer()
                 VStack(alignment: .trailing, spacing: 2) {
-                    Text("强度 CC#\(appState.mapping.intensity.ccNumber)")
+                    Text("强度 \(intensityCCList)")
                         .font(.caption2).foregroundColor(.secondary)
+                        .multilineTextAlignment(.trailing)
+                        .lineLimit(2)
                     Text("\(KeyMIDIMapper.intensityCCValue(percent: appState.intensity, mapping: appState.mapping))")
                         .font(.system(size: 15, weight: .semibold, design: .monospaced))
                         .foregroundColor(.orange)
@@ -95,6 +104,28 @@ struct MacroControlView: View {
         .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.05)))
     }
 
+    /// 已启用轨道的 CC 编号串：单轨时是 `CC#20`，多轨时是 `CC#20/#30`。
+    private var rootCCList: String { Self.ccList(appState.mapping.activeTrackCCs.map(\.rootCC)) }
+    private var scaleCCList: String { Self.ccList(appState.mapping.activeTrackCCs.map(\.scaleCC)) }
+    private var intensityCCList: String { Self.ccList(appState.mapping.activeTrackCCs.map(\.intensityCC)) }
+
+    private static func ccList(_ numbers: [Int]) -> String {
+        "CC#" + numbers.map(String.init).joined(separator: "/#")
+    }
+
+    /// 当前扫动目标（选择的轨道若刚被关闭，退回第 1 轨）。
+    private var sweepTarget: TrackCCSet {
+        appState.mapping.activeTrackCCs.first { $0.index == sweepGroupIndex }
+            ?? appState.mapping.activeTrackCCs[0]
+    }
+
+    /// 多轨时给宿主配置用的逐轨对照：`轨道 2 → CC#30/32/34`。
+    private var trackCCSummary: String {
+        appState.mapping.activeTrackCCs.map {
+            "轨道 \($0.index) → CC#\($0.rootCC)/#\($0.scaleCC)/#\($0.intensityCC)"
+        }.joined(separator: "；")
+    }
+
     // MARK: 配置步骤
 
     private var setupCard: some View {
@@ -104,7 +135,13 @@ struct MacroControlView: View {
                 step(2, "选中 Knob 1 → 上面板「添加目标」→ 参数树里选插件的 Key；Knob 2 → 添加目标 → Scale。")
                 step(3, "选项 → 外部设备 → 添加「新建键盘」，接收自 = \(appState.mapping.virtualSourceName)，MIDI 通道只勾 1。")
                 step(4, "右键 Knob 1 → Control Link / MIDI 学习，然后点下面「扫动 CC#\(appState.mapping.macro.rootCC)」，让宿主学到这条 CC；Knob 2 同理学 CC#\(appState.mapping.macro.scaleCC)。")
-                step(5, "换一首歌，或点「重申当前基调」，插件里的 Key / Scale 应自动跟着变。")
+                if appState.mapping.enabledTrackCount > 1 {
+                    step(5, "多轨（当前 \(appState.mapping.enabledTrackCount) 条轨道）：每条轨道各建一套宏旋钮，分别学习自己那一组 CC —— \(trackCCSummary)。在「宏控制」页底部的「扫动目标」里选轨道，再点扫动按钮逐条 Learn。")
+                    step(6, "换一首歌，或点「重申当前基调」，所有轨道的插件 Key / Scale 应同时跟着变。")
+                } else {
+                    step(5, "换一首歌，或点「重申当前基调」，插件里的 Key / Scale 应自动跟着变。")
+                    step(6, "多轨：到「MIDI 映射」页把「同时控制的轨道数」调到实际轨道数，再按提示给每条轨道的宏旋钮学习对应那一组 CC。")
+                }
             }
             .padding(10)
         }
@@ -174,7 +211,7 @@ struct MacroControlView: View {
 
                 Divider()
 
-                Text("音级微调：对着插件界面把每档拨到正确音名，改过的优先于公式。")
+                Text("音级微调：对着插件界面把每档拨到正确音名，改过的优先于公式。\(appState.mapping.enabledTrackCount > 1 ? "校准对所有已启用轨道同时生效（各轨只有 CC 编号不同，数值完全相同）。" : "")")
                     .font(.caption2).foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
@@ -301,18 +338,44 @@ struct MacroControlView: View {
             HStack(spacing: 10) {
                 Button("重申当前基调") { appState.reapplyKey() }
                     .buttonStyle(.borderedProminent)
-                Button("扫动 CC#\(appState.mapping.macro.rootCC)") { appState.sweep(role: .root) }
-                Button("扫动 CC#\(appState.mapping.macro.scaleCC)") { appState.sweep(role: .scale) }
                 Button(appState.isDetectionPaused ? "恢复检测" : "暂停检测") { appState.togglePause() }
                 Spacer()
             }
+            if appState.mapping.enabledTrackCount > 1 {
+                HStack(spacing: 10) {
+                    Text("扫动目标").font(.caption2).foregroundColor(.secondary)
+                    Picker("", selection: $sweepGroupIndex) {
+                        ForEach(appState.mapping.activeTrackCCs, id: \.index) { set in
+                            Text("轨道 \(set.index)").tag(set.index)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 280)
+                    Text(trackCCSummary)
+                        .font(.caption2).foregroundColor(.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+            }
             HStack(spacing: 10) {
-                Button("扫动强度 CC#\(appState.mapping.intensity.ccNumber)（用于 Learn）") {
-                    appState.sweepIntensity()
+                Button("扫动 Root CC#\(sweepTarget.rootCC)") {
+                    appState.sweep(role: .root, groupIndex: sweepTarget.index)
+                }
+                Button("扫动 Scale CC#\(sweepTarget.scaleCC)") {
+                    appState.sweep(role: .scale, groupIndex: sweepTarget.index)
+                }
+                Button("扫动强度 CC#\(sweepTarget.intensityCC)（用于 Learn）") {
+                    appState.sweepIntensity(groupIndex: sweepTarget.index)
                 }
             }
         }
         .font(.caption)
+        .onChange(of: appState.mapping.enabledTrackCount) { _ in
+            if !appState.mapping.activeTrackCCs.contains(where: { $0.index == sweepGroupIndex }) {
+                sweepGroupIndex = 1
+            }
+        }
     }
 
     // MARK: 日志

@@ -174,7 +174,9 @@ struct FloatingView: View {
                 Text("· Scale").font(.system(size: 9)).foregroundColor(Self.dimText)
                 Text("\(appState.scaleCCValue)").font(.system(size: 9, design: .monospaced))
                 Spacer()
-                Text("CC#\(appState.mapping.macro.rootCC)/#\(appState.mapping.macro.scaleCC)")
+                Text(appState.mapping.enabledTrackCount > 1
+                     ? "CC#\(appState.mapping.macro.rootCC)/#\(appState.mapping.macro.scaleCC) · \(appState.mapping.enabledTrackCount)轨"
+                     : "CC#\(appState.mapping.macro.rootCC)/#\(appState.mapping.macro.scaleCC)")
                     .font(.system(size: 9, design: .monospaced))
                     .foregroundColor(Self.dimText)
             }

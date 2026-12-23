@@ -692,22 +692,127 @@ struct IntensityMapping: Codable, Equatable {
     }
 }
 
+// MARK: - 多轨 CC 组
+
+/// 一条轨道对应的 CC 编号组（Root / Scale / 强度）。
+///
+/// 背景：Studio One 的外部设备 / Control Link 按 CC 编号学习，同一组 CC 只能绑到一个轨道的
+/// 宏旋钮上；真机上「多通道广播」又不如「单通道 + 不同 CC 编号」稳。所以同时控制 N 条轨道
+/// （同一条修音插件挂在多条轨道上）的做法是：每条轨道用一组独立编号的 CC，Guckey 把相同的
+/// 数值同时发给所有已启用的组。各组的参数（档位数、校准、Major/Minor 值）完全相同，只有
+/// CC 编号不同。
+///
+/// 第 1 组永远启用，就是 `MacroControlConfig.rootCC/scaleCC` 与 `IntensityMapping.ccNumber`；
+/// 这里只描述第 2…5 组（默认全部关闭，用户按自己的轨道数启用）。
+struct TrackCCGroup: Codable, Equatable, Identifiable {
+    /// 轨道序号，2…5。
+    var index: Int
+    var enabled: Bool
+    var rootCC: Int
+    var scaleCC: Int
+    var intensityCC: Int
+
+    var id: Int { index }
+    var label: String { "轨道 \(index)" }
+
+    /// 默认编号：20/22/24 是第 1 组（已有），之后按 10 递增：
+    /// 30/32/34、40/42/44、50/52/54、60/62/64。
+    static let defaults: [TrackCCGroup] = [
+        TrackCCGroup(index: 2, enabled: false, rootCC: 30, scaleCC: 32, intensityCC: 34),
+        TrackCCGroup(index: 3, enabled: false, rootCC: 40, scaleCC: 42, intensityCC: 44),
+        TrackCCGroup(index: 4, enabled: false, rootCC: 50, scaleCC: 52, intensityCC: 54),
+        TrackCCGroup(index: 5, enabled: false, rootCC: 60, scaleCC: 62, intensityCC: 64)
+    ]
+}
+
+extension TrackCCGroup {
+    enum CodingKeys: String, CodingKey {
+        case index, enabled, rootCC, scaleCC, intensityCC
+    }
+
+    /// 宽容解码：缺字段时按该轨道的默认编号补齐，不让一条脏数据把整份映射打回默认。
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let idx = try c.decodeIfPresent(Int.self, forKey: .index) ?? 2
+        let fallback = TrackCCGroup.defaults.first { $0.index == idx } ?? TrackCCGroup.defaults[0]
+        index = idx
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+        rootCC = try c.decodeIfPresent(Int.self, forKey: .rootCC) ?? fallback.rootCC
+        scaleCC = try c.decodeIfPresent(Int.self, forKey: .scaleCC) ?? fallback.scaleCC
+        intensityCC = try c.decodeIfPresent(Int.self, forKey: .intensityCC) ?? fallback.intensityCC
+    }
+}
+
+/// 解析后「当前实际会发送」的一组 CC。轨道 1 + 已启用的扩展组，按轨道序号排列。
+struct TrackCCSet: Equatable {
+    let index: Int
+    let rootCC: Int
+    let scaleCC: Int
+    let intensityCC: Int
+}
+
 struct MIDIMapping: Codable, Equatable {
-    /// 基调主路径：两条 CC 驱动宏控制器的 Root / Scale 旋钮。
+    /// 基调主路径：两条 CC 驱动宏控制器的 Root / Scale 旋钮（同时是轨道 1 的编号）。
     var macro = MacroControlConfig()
-    /// 强度（电音大小）独立一条 CC，与宏控制无关。
+    /// 强度（电音大小）独立一条 CC，与宏控制无关（同时是轨道 1 的强度编号）。
     var intensity = IntensityMapping()
     var virtualSourceName: String = "Guckey"
+    /// 第 2…5 轨的 CC 组，默认全部关闭。
+    var extraTracks: [TrackCCGroup] = TrackCCGroup.defaults
 
     static let `default` = MIDIMapping()
+
+    /// 当前生效的轨道 CC 组：第 1 组恒启用，其余按 `enabled` 过滤。
+    var activeTrackCCs: [TrackCCSet] {
+        var sets: [TrackCCSet] = [
+            TrackCCSet(index: 1, rootCC: macro.rootCC, scaleCC: macro.scaleCC, intensityCC: intensity.ccNumber)
+        ]
+        for group in extraTracks.sorted(by: { $0.index < $1.index }) where group.enabled {
+            sets.append(TrackCCSet(index: group.index, rootCC: group.rootCC,
+                                   scaleCC: group.scaleCC, intensityCC: group.intensityCC))
+        }
+        return sets
+    }
+
+    /// 同时控制的轨道数（含第 1 轨）。
+    var enabledTrackCount: Int { activeTrackCCs.count }
+
+    /// 设置同时控制的轨道数：1 = 只发第 1 轨；N = 启用前 N-1 个扩展组、其余关闭。
+    mutating func setEnabledTrackCount(_ count: Int) {
+        let n = min(max(count, 1), 1 + extraTracks.count)
+        for i in extraTracks.indices {
+            extraTracks[i].enabled = extraTracks[i].index <= n
+        }
+    }
+
+    /// 已启用轨道里重复的 CC 编号：同一个 CC 被两条轨道共用时，后一组收不到独立控制。
+    /// UI 用它给出警告；空数组表示没有冲突。
+    var duplicateCCNumbers: [Int] {
+        var seen = Set<Int>()
+        var duplicates = Set<Int>()
+        for set in activeTrackCCs {
+            for cc in [set.rootCC, set.scaleCC, set.intensityCC] {
+                if !seen.insert(cc).inserted { duplicates.insert(cc) }
+            }
+        }
+        return duplicates.sorted()
+    }
+
+    /// 把解码得到的扩展组规整成固定的 4 组（索引 2…5）；缺的用默认值补上。
+    static func normalizedExtraTracks(_ decoded: [TrackCCGroup]) -> [TrackCCGroup] {
+        var byIndex: [Int: TrackCCGroup] = [:]
+        for group in decoded where (2...5).contains(group.index) { byIndex[group.index] = group }
+        return TrackCCGroup.defaults.map { byIndex[$0.index] ?? $0 }
+    }
 }
 
 extension MIDIMapping {
     enum CodingKeys: String, CodingKey {
-        case macro, intensity, virtualSourceName
+        case macro, intensity, virtualSourceName, extraTracks
     }
 
-    /// 宽容解码：旧版本持久化的 JSON 里没有 `macro` 键，不能因此整份映射失效。
+    /// 宽容解码：旧版本持久化的 JSON 里没有 `macro` / `extraTracks` 键，
+    /// 不能因此整份映射失效；缺 `extraTracks` 时补 4 组默认（全部关闭）。
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         macro = try container.decodeIfPresent(MacroControlConfig.self, forKey: .macro)
@@ -716,5 +821,7 @@ extension MIDIMapping {
             ?? IntensityMapping()
         virtualSourceName = try container.decodeIfPresent(String.self, forKey: .virtualSourceName)
             ?? "Guckey"
+        let decodedExtras = try container.decodeIfPresent([TrackCCGroup].self, forKey: .extraTracks) ?? []
+        extraTracks = Self.normalizedExtraTracks(decodedExtras)
     }
 }

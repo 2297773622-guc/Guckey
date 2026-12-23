@@ -31,6 +31,10 @@ enum MacroCCRole: String, CaseIterable, Identifiable {
 /// 因此插件本身不必接收 MIDI，Key/Scale 也不必是 automation 参数——
 /// 宏旋钮是宿主参数，Learn 得到的就是它。
 ///
+/// 多轨（v1.4.0）：`mapping.activeTrackCCs` 里每一组 CC 代表一条轨道；同一数值同时发给
+/// 所有已启用的组（同一首歌各轨道基调相同）。去重缓存按 CC 编号分别记 —— 这样运行中
+/// 新启用一条轨道时，它的 CC 还没有「上次发送」记录，下一拍会自动补发，不用等换调。
+///
 /// 噪声控制：只在值变化时发送（换调才发），同值连发用于对抗链路丢包。
 final class MacroCCStrategy: KeyOutputStrategy {
 
@@ -39,8 +43,9 @@ final class MacroCCStrategy: KeyOutputStrategy {
 
     private var lastKey: KeySignature?
     private var lastMapping: MIDIMapping?
-    private var lastRootSent: Int?
-    private var lastScaleSent: Int?
+    /// 上次发给某个 CC 编号的值（按 CC 编号分桶，而不是按轨道 —— 轨道启停不影响其它轨道）。
+    private var lastRootSent: [Int: Int] = [:]
+    private var lastScaleSent: [Int: Int] = [:]
 
     /// 向全部 16 个通道广播，规避外部设备 / 宏控制的通道过滤。
     var broadcastAllChannels = true
@@ -65,25 +70,31 @@ final class MacroCCStrategy: KeyOutputStrategy {
     func resend(key: KeySignature, mapping: MIDIMapping) {
         lastKey = key
         lastMapping = mapping
-        lastRootSent = nil
-        lastScaleSent = nil
+        lastRootSent.removeAll()
+        lastScaleSent.removeAll()
         transmit(key: key, mapping: mapping)
     }
 
     func panic() {
         // CC 没有「按住的音符」，不存在卡音；清缓存即可。
-        lastRootSent = nil
-        lastScaleSent = nil
+        lastRootSent.removeAll()
+        lastScaleSent.removeAll()
         lastKey = nil
         lastMapping = nil
     }
 
     /// 校准用：发一条原始 CC，不改变当前基调缓存（找不到正确档位时逐步微调）。
-    func sendRaw(role: MacroCCRole, value: Int, mapping: MIDIMapping) {
+    ///
+    /// `groupIndex` 为空 → 发给全部已启用轨道（校准数值各轨共享）；
+    /// 指定轨道序号 → 只发那一组（Learn 扫动时用，避免把其它轨道一起扫）。
+    func sendRaw(role: MacroCCRole, value: Int, mapping: MIDIMapping, groupIndex: Int? = nil) {
         let cfg = mapping.macro
-        midi.sendCC(number: role == .root ? cfg.rootCC : cfg.scaleCC,
-                    value: MIDIController.clamp(value, 0, 127),
-                    channel: channel(for: cfg))
+        for group in targets(in: mapping, groupIndex: groupIndex) {
+            let number = role == .root ? group.rootCC : group.scaleCC
+            midi.sendCC(number: number,
+                        value: MIDIController.clamp(value, 0, 127),
+                        channel: channel(for: cfg))
+        }
     }
 
     // MARK: 内部
@@ -94,26 +105,51 @@ final class MacroCCStrategy: KeyOutputStrategy {
         return MIDIController.clamp(cfg.channel, 1, 16)
     }
 
+    /// 选出发送目标：指定了轨道就只取那一组（找不到时退回第 1 轨），否则取全部启用轨道。
+    private func targets(in mapping: MIDIMapping, groupIndex: Int?) -> [TrackCCSet] {
+        let all = mapping.activeTrackCCs
+        guard let groupIndex else { return all }
+        let matched = all.filter { $0.index == groupIndex }
+        return matched.isEmpty ? Array(all.prefix(1)) : matched
+    }
+
     private func transmit(key: KeySignature, mapping: MIDIMapping) {
         let cfg = mapping.macro
         let ch = channel(for: cfg)
+        let groups = mapping.activeTrackCCs
         let rootValue = KeyMIDIMapper.macroRootValue(for: key, config: cfg)
         let scaleValue = KeyMIDIMapper.macroScaleValue(for: key, config: cfg)
 
-        var changed: [String] = []
-        if lastRootSent != rootValue {
-            emit(number: cfg.rootCC, value: rootValue, channel: ch, cfg: cfg)
-            lastRootSent = rootValue
-            changed.append("Root CC#\(cfg.rootCC)=\(rootValue)")
+        var rootNumbers: [Int] = []
+        var scaleNumbers: [Int] = []
+        for group in groups {
+            if lastRootSent[group.rootCC] != rootValue {
+                emit(number: group.rootCC, value: rootValue, channel: ch, cfg: cfg)
+                lastRootSent[group.rootCC] = rootValue
+                if !rootNumbers.contains(group.rootCC) { rootNumbers.append(group.rootCC) }
+            }
+            if cfg.sendScale, lastScaleSent[group.scaleCC] != scaleValue {
+                emit(number: group.scaleCC, value: scaleValue, channel: ch, cfg: cfg)
+                lastScaleSent[group.scaleCC] = scaleValue
+                if !scaleNumbers.contains(group.scaleCC) { scaleNumbers.append(group.scaleCC) }
+            }
         }
-        if cfg.sendScale, lastScaleSent != scaleValue {
-            emit(number: cfg.scaleCC, value: scaleValue, channel: ch, cfg: cfg)
-            lastScaleSent = scaleValue
-            changed.append("Scale CC#\(cfg.scaleCC)=\(scaleValue)")
+
+        var changed: [String] = []
+        if !rootNumbers.isEmpty {
+            changed.append("Root \(Self.ccList(rootNumbers))=\(rootValue)")
+        }
+        if !scaleNumbers.isEmpty {
+            changed.append("Scale \(Self.ccList(scaleNumbers))=\(scaleValue)")
         }
         guard !changed.isEmpty else { return }
         let target = cfg.sendScale ? key.displayName : "\(key.root.symbol)"
         log("宏控制 → \(target)：\(changed.joined(separator: " / "))")
+    }
+
+    /// `[20, 30]` → `CC#20/#30`
+    private static func ccList(_ numbers: [Int]) -> String {
+        "CC#" + numbers.map(String.init).joined(separator: "/#")
     }
 
     private func emit(number: Int, value: Int, channel: Int, cfg: MacroControlConfig) {
@@ -131,12 +167,13 @@ final class MacroCCStrategy: KeyOutputStrategy {
 
 // MARK: - 电音强度（0-100% → CC）
 
-/// 强度独立走一条 CC，与宏控制无关。
+/// 强度独立走一条 CC，与宏控制无关；多轨时每条已启用轨道各发自己那条强度 CC。
 /// 反向语义参数（如 Retune Speed）在 IntensityMapping 层反转。
 final class IntensityOutputController {
-    private let midi: MIDIController
+    /// 与 `MacroCCStrategy` 一样面向 `CCSink`：真机传 `MIDIController`，测试里传记账假出口。
+    private let midi: any CCSink
 
-    init(midi: MIDIController) { self.midi = midi }
+    init(midi: any CCSink) { self.midi = midi }
 
     /// 与宏控制一致：默认单通道，只有备选开关打开才广播 16 通道。
     func channel(mapping: MIDIMapping, broadcast: Bool) -> Int {
@@ -149,9 +186,19 @@ final class IntensityOutputController {
     }
 
     /// 直接发一个指定值（Learn 时扫动用，不改变强度状态）。
-    func send(rawValue: Int, mapping: MIDIMapping, broadcastAllChannels: Bool = false) {
-        midi.sendCC(number: mapping.intensity.ccNumber,
-                    value: MIDIController.clamp(rawValue, 0, 127),
-                    channel: channel(mapping: mapping, broadcast: broadcastAllChannels))
+    /// `groupIndex` 为空 → 发给全部已启用轨道；指定轨道 → 只发那一组。
+    func send(rawValue: Int, mapping: MIDIMapping, broadcastAllChannels: Bool = false, groupIndex: Int? = nil) {
+        let ch = channel(mapping: mapping, broadcast: broadcastAllChannels)
+        let all = mapping.activeTrackCCs
+        var targets = all
+        if let groupIndex {
+            let matched = all.filter { $0.index == groupIndex }
+            targets = matched.isEmpty ? Array(all.prefix(1)) : matched
+        }
+        for group in targets {
+            midi.sendCC(number: group.intensityCC,
+                        value: MIDIController.clamp(rawValue, 0, 127),
+                        channel: ch)
+        }
     }
 }

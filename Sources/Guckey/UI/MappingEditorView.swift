@@ -13,11 +13,12 @@ struct MappingEditorView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     Text("MIDI 输出映射").font(.title2.bold())
-                    Text("基调 → Root / Scale 两条 CC → Studio One 宏控制器的两个旋钮；强度 → 独立一条 CC。")
+                    Text("基调 → Root / Scale 两条 CC → Studio One 宏控制器的两个旋钮；强度 → 独立一条 CC。多条轨道时，每条轨道各用一组独立编号的 CC（见「多轨控制」）。")
                         .font(.caption).foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
 
                     macroSection
+                    multiTrackSection
                     intensitySection
                 }
                 .padding(.horizontal, 4)
@@ -43,7 +44,7 @@ struct MappingEditorView: View {
     // MARK: 宏控制
 
     private var macroSection: some View {
-        GroupBox(label: Label("基调 → 宏控制旋钮", systemImage: "dial.min")) {
+        GroupBox(label: Label("基调 → 宏控制旋钮（轨道 1）", systemImage: "dial.min")) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 18) {
                     Stepper("Root CC 编号 \(draft.macro.rootCC)", value: $draft.macro.rootCC, in: 0...127)
@@ -100,10 +101,64 @@ struct MappingEditorView: View {
         }
     }
 
+    // MARK: 多轨控制
+
+    private var multiTrackSection: some View {
+        GroupBox(label: Label("多轨控制（同一条修音插件同时驱动多条轨道）", systemImage: "square.stack.3d.up")) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 14) {
+                    Text("同时控制的轨道数").font(.caption)
+                    Picker("", selection: trackCountBinding) {
+                        ForEach(1...(1 + draft.extraTracks.count), id: \.self) { n in
+                            Text("\(n)").tag(n)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 220)
+                    Text("轨道 1 = CC#\(draft.macro.rootCC) / #\(draft.macro.scaleCC) / #\(draft.intensity.ccNumber)（始终启用）")
+                        .font(.caption2).foregroundColor(.secondary)
+                    Spacer(minLength: 0)
+                }
+
+                ForEach(Array(draft.extraTracks.enumerated()), id: \.element.id) { offset, group in
+                    HStack(spacing: 12) {
+                        Toggle("轨道 \(group.index)", isOn: $draft.extraTracks[offset].enabled)
+                            .frame(width: 88, alignment: .leading)
+                        Stepper("Root \(draft.extraTracks[offset].rootCC)", value: $draft.extraTracks[offset].rootCC, in: 0...127)
+                        Stepper("Scale \(draft.extraTracks[offset].scaleCC)", value: $draft.extraTracks[offset].scaleCC, in: 0...127)
+                        Stepper("强度 \(draft.extraTracks[offset].intensityCC)", value: $draft.extraTracks[offset].intensityCC, in: 0...127)
+                        Spacer(minLength: 0)
+                    }
+                    .font(.caption)
+                    .opacity(group.enabled ? 1 : 0.55)
+                }
+
+                if !draft.duplicateCCNumbers.isEmpty {
+                    Text("⚠️ 已启用轨道里有重复的 CC 编号：\(draft.duplicateCCNumbers.map(String.init).joined(separator: "、")) —— 同一个 CC 无法分别控制两条轨道，请改成不同的编号。")
+                        .font(.caption).foregroundColor(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Text("为什么用不同 CC 而不是不同通道：Studio One 的外部设备 / Control Link 按 CC 编号学习，多通道广播在真机上不如「单通道 + 不同编号」稳定。每多一条轨道：在宿主里复制一份宏旋钮，分别学习该轨道那一组 CC（轨道 2 → CC#30/32/34，轨道 3 → CC#40/42/44，依此类推）；档位数与校准值所有轨道共用，不用重复校准。默认全部关闭，只影响额外的轨道。")
+                    .font(.caption2).foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(8)
+        }
+    }
+
+    private var trackCountBinding: Binding<Int> {
+        Binding(
+            get: { draft.enabledTrackCount },
+            set: { draft.setEnabledTrackCount($0) }
+        )
+    }
+
     // MARK: 强度 CC
 
     private var intensitySection: some View {
-        GroupBox(label: Label("电音强度 0-100% → CC 0-127", systemImage: "slider.horizontal.below.rectangle")) {
+        GroupBox(label: Label("电音强度 0-100% → CC 0-127（轨道 1）", systemImage: "slider.horizontal.below.rectangle")) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 18) {
                     Stepper("CC 编号 \(draft.intensity.ccNumber)", value: $draft.intensity.ccNumber, in: 0...127)

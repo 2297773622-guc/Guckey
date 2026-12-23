@@ -22,7 +22,7 @@
 └───────────────────────────────────────────────────────┘
         │  KeyResult(source: manual / cloud / ai)
         ▼
-MIDI CC（Root #20 / Scale #22 / 强度 #24）
+MIDI CC（Root #20 / Scale #22 / 强度 #24；多轨时每条轨道一组独立编号）
         ▼
 Studio One 外部设备 → 宏旋钮 → 插件 Key / Scale
 ```
@@ -164,6 +164,7 @@ Guckey/
     ├── DecisionTests.swift           # 稳定化 / SQLite / 三级优先 / 云端数据表字段解析
     ├── CloudDiagnosticsTests.swift   # 权限错误码 / 配置完整性
     ├── MediaAdapterTests.swift        # adapter JSON 解析 / 可用性判定 / 资源定位
+    ├── MultiTrackTests.swift         # 多轨 CC 组：默认值 / 启用数量 / 发送序列 / 冲突 / 兼容解码
     └── MacroControlTests.swift       # CC 等分、12 档位、旧 JSON 兼容、实际发出的 CC 序列
 ```
 
@@ -240,6 +241,27 @@ chmod 600 ~/Library/Application\ Support/Guckey/CloudConfig.json
 | Scale / 调式 | `CC#22` | 按插件调式列表等分，Major / Minor 落在各自那一项 |
 | 电音强度 | `CC#24` | 0–100% → 0–127，可反转；独立于宏控制 |
 
+### 多轨控制（v1.4.0 起）
+
+Studio One 的外部设备 / Control Link 按 **CC 编号** 学习，同一组 CC 只能绑到一条轨道的宏旋钮上；
+多通道广播在真机上不如「单通道 + 不同 CC 编号」稳。所以同一条修音插件挂在多条轨道时，
+**每条轨道用一组独立编号的 CC**，Guckey 把相同的数值同时发给所有已启用的组：
+
+| 轨道 | Root | Scale | 强度 | 默认状态 |
+|---|---|---|---|---|
+| 轨道 1 | `CC#20` | `CC#22` | `CC#24` | 始终启用（原有配置） |
+| 轨道 2 | `CC#30` | `CC#32` | `CC#34` | 默认关闭 |
+| 轨道 3 | `CC#40` | `CC#42` | `CC#44` | 默认关闭 |
+| 轨道 4 | `CC#50` | `CC#52` | `CC#54` | 默认关闭 |
+| 轨道 5 | `CC#60` | `CC#62` | `CC#64` | 默认关闭 |
+
+- 在「MIDI 映射 → 多轨控制」里选「同时控制的轨道数」（1–5），或逐条开关；每个扩展组的三个 CC 编号都能改。
+- 档位数、Major/Minor 落点、逐音级校准 **所有轨道共用一份**（各轨只有 CC 编号不同，数值完全相同），不用重复校准。
+- 「宏控制」页多轨时会多出「扫动目标」选择器：每条轨道的宏旋钮分别用对应的那一组 CC 做 Learn。
+- 已启用轨道里出现重复 CC 编号时，映射页会给出橙色警告（同一个 CC 无法分别控制两条轨道）。
+- 仍然单通道发送；「16 通道广播」备选开关对所有轨道同时生效。
+- 去重缓存按 CC 编号分桶：运行中新启用一条轨道，下一拍会自动补发它的 CC，不用等换调。
+
 调式列表按「修音插件」自动匹配（计算方式始终是等分取第 N 项，预设只负责填好档位数与落点）：
 
 | 插件 | 调式总数 | Major | Minor |
@@ -265,6 +287,7 @@ chmod 600 ~/Library/Application\ Support/Guckey/CloudConfig.json
 5. 对插件 Key / Scale 确认一次「添加目标」映射。
 6. 强度：空旋钮 → 添加目标 = Speed/Retune → 学 `CC#24`。
 7. 用「宏控制」页的 ± 微调校正 12 个音级与 Major/Minor。
+8. **多轨（可选）**：在「MIDI 映射」页把「同时控制的轨道数」调到实际轨道数；每条轨道复制一套宏旋钮，分别学习自己那一组 CC（轨道 2 → `CC#30/32/34`，轨道 3 → `CC#40/42/44`…），在「宏控制」页用「扫动目标」逐条 Learn。
 
 > 为什么绕开插件直连：Studio One 7 的**插入效果器收不到 MIDI**（真机实测）；宏旋钮是宿主参数，能被外部控制器学习，所以链路走 `CC → 外部设备 → 宏旋钮 → 插件参数`。
 
@@ -274,7 +297,7 @@ chmod 600 ~/Library/Application\ Support/Guckey/CloudConfig.json
 
 ```bash
 swift build --disable-sandbox                 # Debug
-swift test  --disable-sandbox                 # 81 项单元测试
+swift test  --disable-sandbox                 # 102 项单元测试
 ./Scripts/build_adapter.sh                    # 编译 MediaRemote 适配器（首次打包前跑一次）
 ./Scripts/package_dmg.sh                      # 通用二进制 + 签名 + DMG
 open "../Guckey-<version>.dmg"

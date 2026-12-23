@@ -160,7 +160,7 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
         refreshLocalStores()
         // 让插件一启动就跟按钮状态对齐，避免上次退出时留下的旧值继续生效。
         writeVoxMinusState()
-        log("Guckey 就绪：三级基调决策 + 宏控制 CC（Root #\(mapping.macro.rootCC) / Scale #\(mapping.macro.scaleCC)，通道 \(broadcastAllChannels ? "1–16 广播" : "\(mapping.macro.channel)")")
+        log("Guckey 就绪：三级基调决策 + 宏控制 CC（Root #\(mapping.macro.rootCC) / Scale #\(mapping.macro.scaleCC)\(mapping.enabledTrackCount > 1 ? "，共 \(mapping.enabledTrackCount) 轨" : "")，通道 \(broadcastAllChannels ? "1–16 广播" : "\(mapping.macro.channel)")")
 
         // 0.12s ≈ 首帧 + 一次事件循环，用户已经能看到窗口再动手。
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
@@ -345,7 +345,7 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
         objectWillChange.send()
         reapplyKey()
         sendIntensity(force: true)
-        log("映射已保存：Root CC#\(mapping.macro.rootCC) / Scale CC#\(mapping.macro.scaleCC)")
+        log("映射已保存：Root CC#\(mapping.macro.rootCC) / Scale CC#\(mapping.macro.scaleCC)\(mapping.enabledTrackCount > 1 ? "（共 \(mapping.enabledTrackCount) 轨，轨道 2–\(mapping.enabledTrackCount) 的 CC 见「MIDI 映射」）" : "")")
     }
 
     /// 强制把当前基调重发一遍（不受「值未变化」抑制）。
@@ -577,14 +577,18 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
 
     /// 测试扫动：确认宏旋钮到底有没有被这条 CC 驱动。
     /// 扫完自动回到当前基调的值，不会把插件留在错误档位上。
-    func sweep(role: MacroCCRole) {
+    ///
+    /// `groupIndex` 指定扫哪一条轨道的 CC（默认第 1 轨）；Learn 时每条轨道的旋钮要分别学
+    /// 自己那一组编号，所以不能一次把全部轨道一起扫。
+    func sweep(role: MacroCCRole, groupIndex: Int = 1) {
         sweepTimer?.invalidate()
-        let cfg = mapping.macro
-        let number = role == .root ? cfg.rootCC : cfg.scaleCC
+        let target = mapping.activeTrackCCs.first { $0.index == groupIndex }
+            ?? mapping.activeTrackCCs[0]
+        let number = role == .root ? target.rootCC : target.scaleCC
         var values = stride(from: 0, through: 127, by: 16).map { $0 }
         if values.last != 127 { values.append(127) }
         var index = 0
-        lastCalibrationValue = "扫动 CC#\(number)…"
+        lastCalibrationValue = "扫动轨道 \(target.index) · CC#\(number)…"
         sweepTimer = Timer.scheduledTimer(withTimeInterval: 0.18, repeats: true) { [weak self] timer in
             guard let self else { timer.invalidate(); return }
             if index >= values.count {
@@ -594,7 +598,8 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
                 self.lastCalibrationValue = "扫动结束，已回到 \(self.currentKey.displayName)"
                 return
             }
-            self.macroStrategy.sendRaw(role: role, value: values[index], mapping: self.mapping)
+            self.macroStrategy.sendRaw(role: role, value: values[index],
+                                       mapping: self.mapping, groupIndex: target.index)
             index += 1
         }
     }
@@ -611,12 +616,16 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
     }
 
     /// 强度 CC 的 Learn 扫动：让宿主一定能看到这条 CC，扫完回到当前强度值。
-    func sweepIntensity() {
+    /// `groupIndex` 指定扫哪条轨道的强度 CC（默认第 1 轨）。
+    func sweepIntensity(groupIndex: Int = 1) {
         guard midi.isReady else { return }
         sweepTimer?.invalidate()
+        let target = mapping.activeTrackCCs.first { $0.index == groupIndex }
+            ?? mapping.activeTrackCCs[0]
+        let number = target.intensityCC
         let values = [0, 24, 48, 72, 96, 127]
         var index = 0
-        lastCalibrationValue = "扫动 强度 CC#\(mapping.intensity.ccNumber)…"
+        lastCalibrationValue = "扫动轨道 \(target.index) · 强度 CC#\(number)…"
         sweepTimer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] timer in
             guard let self else { timer.invalidate(); return }
             if index >= values.count {
@@ -629,7 +638,8 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
             }
             self.intensityController.send(rawValue: values[index],
                                           mapping: self.mapping,
-                                          broadcastAllChannels: self.broadcastAllChannels)
+                                          broadcastAllChannels: self.broadcastAllChannels,
+                                          groupIndex: target.index)
             index += 1
         }
     }

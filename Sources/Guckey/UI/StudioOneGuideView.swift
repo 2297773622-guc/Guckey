@@ -72,6 +72,7 @@ struct StudioOneGuideView: View {
             "新建一个空 Knob，添加目标 = 修音插件的 Scale 参数，同样学习 CC#\(appState.mapping.macro.scaleCC)。",
             "对插件的 Key / Scale 参数上的映射确认一次：宏旋钮 → 添加目标 → 选择插件与参数。之后旋钮数值变化会直接改插件。",
             "强度：再建一个 Knob，添加目标 = Speed / Retune，学习 CC#\(appState.mapping.intensity.ccNumber)（本工具「宏控制」页有「扫动强度 CC」按钮）。",
+            "多轨（可选）：同一条修音插件挂在多条轨道时，到「MIDI 映射」页把「同时控制的轨道数」调到实际轨道数。每条轨道各建一套宏旋钮，分别学习自己那一组 CC（轨道 2 → CC#30/32/34，轨道 3 → CC#40/42/44…）；Guckey 会把相同的数值同时发给所有已启用轨道。",
             "在「宏控制」页逐一核对 12 个音级与 Major / Minor 的 CC 值；对不上时用 ± 微调（会写进映射表，重启不丢）。"
         ]
     }
@@ -83,6 +84,10 @@ struct StudioOneGuideView: View {
                 row("Scale", "CC#\(appState.mapping.macro.scaleCC)", "\(scaleLabel)，Major=\(appState.mapping.macro.majorValue) / Minor=\(appState.mapping.macro.minorValue)")
                 row("强度", "CC#\(appState.mapping.intensity.ccNumber)", "\(Int(appState.intensity))% → \(KeyMIDIMapper.intensityCCValue(percent: appState.intensity, mapping: appState.mapping))")
                 row("通道", appState.broadcastAllChannels ? "1–16 广播" : "\(appState.mapping.macro.channel)", "单通道优先；只有确认收不到时才打开广播")
+                row("多轨", appState.mapping.enabledTrackCount > 1 ? "\(appState.mapping.enabledTrackCount) 条轨道" : "单轨",
+                    appState.mapping.enabledTrackCount > 1
+                        ? appState.mapping.activeTrackCCs.map { "轨\($0.index) #\($0.rootCC)/\($0.scaleCC)/\($0.intensityCC)" }.joined(separator: " · ")
+                        : "在「MIDI 映射」页可按轨道数启用更多组 CC")
             }
             .padding(6)
         }
@@ -97,6 +102,7 @@ struct StudioOneGuideView: View {
                 bullet("宏旋钮能学到但插件不动 → 「添加目标」还没做，或目标选错了参数。")
                 bullet("Key 对但 Scale 不对 → 「宏控制」里选对修音插件，再点一次「重算」。")
                 bullet("Studio One 的宏旋钮在「外部设备」未注册时收不到 CC → 回到第 2 步检查 Receive From。")
+                bullet("多轨时只有第 1 条轨道跟着变 → 「MIDI 映射」里确认已启用对应轨道数，且每条轨道的宏旋钮学的是自己那一组 CC（轨道 2 = 30/32/34，轨道 3 = 40/42/44…），在「宏控制」页用「扫动目标」逐条 Learn。")
             }
             .padding(6)
         }
