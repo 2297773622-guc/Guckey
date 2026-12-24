@@ -52,12 +52,6 @@ struct MappingEditorView: View {
                     Stepper("旋钮通道 \(draft.macro.channel)", value: $draft.macro.channel, in: 1...16)
                 }
 
-                Toggle("16 通道广播（备选；打开后 MIDI 学习会看到 16 个重复旋钮）",
-                       isOn: Binding(
-                        get: { appState.broadcastAllChannels },
-                        set: { appState.broadcastAllChannels = $0 }
-                       ))
-
                 HStack(spacing: 18) {
                     Stepper("低档 CC \(draft.macro.rootLow)", value: $draft.macro.rootLow, in: 0...127)
                     Stepper("高档 CC \(draft.macro.rootHigh)", value: $draft.macro.rootHigh, in: 0...127)
@@ -128,6 +122,18 @@ struct MappingEditorView: View {
                         Stepper("Root \(draft.extraTracks[offset].rootCC)", value: $draft.extraTracks[offset].rootCC, in: 0...127)
                         Stepper("Scale \(draft.extraTracks[offset].scaleCC)", value: $draft.extraTracks[offset].scaleCC, in: 0...127)
                         Stepper("强度 \(draft.extraTracks[offset].intensityCC)", value: $draft.extraTracks[offset].intensityCC, in: 0...127)
+                        Button("扫动 MIDI CC") {
+                            // 扫动用的是 AppState 里已生效的映射：有未保存的改动先落盘再扫，
+                            // 否则扫出去的还是旧编号。
+                            if draft != appState.mapping {
+                                appState.mapping = draft
+                                appState.commitMapping()
+                            }
+                            appState.sweepTrack(groupIndex: group.index)
+                        }
+                        .font(.caption)
+                        .disabled(!group.enabled)
+                        .help("依次扫动轨道 \(group.index) 的 Root / Scale / 强度三条 CC，供 Studio One 逐个旋钮 MIDI 学习；有未保存的改动会先保存")
                         Spacer(minLength: 0)
                     }
                     .font(.caption)
@@ -140,9 +146,6 @@ struct MappingEditorView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                Text("为什么用不同 CC 而不是不同通道：Studio One 的外部设备 / Control Link 按 CC 编号学习，多通道广播在真机上不如「单通道 + 不同编号」稳定。每多一条轨道：在宿主里复制一份宏旋钮，分别学习该轨道那一组 CC（轨道 2 → CC#30/32/34，轨道 3 → CC#40/42/44，依此类推）；档位数与校准值所有轨道共用，不用重复校准。默认全部关闭，只影响额外的轨道。")
-                    .font(.caption2).foregroundColor(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
             }
             .padding(8)
         }

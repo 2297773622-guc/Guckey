@@ -68,11 +68,11 @@ struct StudioOneGuideView: View {
         [
             "确认 Guckey 已在「设置 → 虚拟 MIDI 源」创建端点（默认 \(appState.mapping.virtualSourceName)）。",
             "Studio One → 选项 → 外部设备 → 添加… → 新建键盘：名称填 Guckey，接收自选 \(appState.mapping.virtualSourceName)，**MIDI 通道只勾 1**（Guckey 默认单通道发送）。",
-            "打开宏控制面板（宏控制视图）。右键 Knob → 分配 / Control Link → MIDI 学习，然后在本工具「宏控制」页点「扫动 CC#\(appState.mapping.macro.rootCC)」，让 Knob 学到 Root。",
-            "新建一个空 Knob，添加目标 = 修音插件的 Scale 参数，同样学习 CC#\(appState.mapping.macro.scaleCC)。",
+            "打开宏控制面板（宏控制视图）。右键 Knob → 分配 / Control Link → MIDI 学习，然后在本工具「宏控制」页点「扫动 Root 旋钮」，让 Knob 学到 Root。",
+            "新建一个空 Knob，添加目标 = 修音插件的 Scale 参数，同样学习 CC#\(appState.mapping.macro.scaleCC)（对应「扫动 Scale 旋钮」按钮）。",
             "对插件的 Key / Scale 参数上的映射确认一次：宏旋钮 → 添加目标 → 选择插件与参数。之后旋钮数值变化会直接改插件。",
-            "强度：再建一个 Knob，添加目标 = Speed / Retune，学习 CC#\(appState.mapping.intensity.ccNumber)（本工具「宏控制」页有「扫动强度 CC」按钮）。",
-            "多轨（可选）：同一条修音插件挂在多条轨道时，到「MIDI 映射」页把「同时控制的轨道数」调到实际轨道数。每条轨道各建一套宏旋钮，分别学习自己那一组 CC（轨道 2 → CC#30/32/34，轨道 3 → CC#40/42/44…）；Guckey 会把相同的数值同时发给所有已启用轨道。",
+            "强度：再建一个 Knob，添加目标 = Speed / Retune，学习 CC#\(appState.mapping.intensity.ccNumber)（本工具「宏控制」页有「扫动强度旋钮」按钮）。",
+            "多轨（可选）：同一条修音插件挂在多条轨道时，到「MIDI 映射」页把「同时控制的轨道数」调到实际轨道数。每条轨道各建一套宏旋钮，点该轨道行的「扫动 MIDI CC」（依次扫 Root → Scale → 强度），按顺序逐个旋钮学习；Guckey 会把相同的数值同时发给所有已启用轨道。",
             "在「宏控制」页逐一核对 12 个音级与 Major / Minor 的 CC 值；对不上时用 ± 微调（会写进映射表，重启不丢）。"
         ]
     }
@@ -83,7 +83,7 @@ struct StudioOneGuideView: View {
                 row("Root", "CC#\(appState.mapping.macro.rootCC)", "12 档，现在 \(appState.currentKey.displayName) → \(appState.rootCCValue)")
                 row("Scale", "CC#\(appState.mapping.macro.scaleCC)", "\(scaleLabel)，Major=\(appState.mapping.macro.majorValue) / Minor=\(appState.mapping.macro.minorValue)")
                 row("强度", "CC#\(appState.mapping.intensity.ccNumber)", "\(Int(appState.intensity))% → \(KeyMIDIMapper.intensityCCValue(percent: appState.intensity, mapping: appState.mapping))")
-                row("通道", appState.broadcastAllChannels ? "1–16 广播" : "\(appState.mapping.macro.channel)", "单通道优先；只有确认收不到时才打开广播")
+                row("通道", "\(appState.mapping.macro.channel)", "单通道发送，不做多通道广播")
                 row("多轨", appState.mapping.enabledTrackCount > 1 ? "\(appState.mapping.enabledTrackCount) 条轨道" : "单轨",
                     appState.mapping.enabledTrackCount > 1
                         ? appState.mapping.activeTrackCCs.map { "轨\($0.index) #\($0.rootCC)/\($0.scaleCC)/\($0.intensityCC)" }.joined(separator: " · ")
@@ -96,13 +96,11 @@ struct StudioOneGuideView: View {
     private var failCard: some View {
         GroupBox(label: Label("常见失败点", systemImage: "exclamationmark.triangle")) {
             VStack(alignment: .leading, spacing: 6) {
-                bullet("MIDI 学习里出现 16 个重复旋钮 → 关掉「16 通道广播」（默认已关）。")
-                bullet("通道 1 收不到 → 到「MIDI 映射」临时打开「16 通道广播」，确认后再关掉。")
-                bullet("旋钮学不到 → 先点本工具「扫动 CC」，再在宿主里点 MIDI 学习，顺序不能反。")
+                bullet("旋钮学不到 → 先在本工具点对应的「扫动 Root / Scale / 强度旋钮」（或「MIDI 映射」里的「扫动 MIDI CC」），再在宿主里点 MIDI 学习，顺序不能反。")
                 bullet("宏旋钮能学到但插件不动 → 「添加目标」还没做，或目标选错了参数。")
                 bullet("Key 对但 Scale 不对 → 「宏控制」里选对修音插件，再点一次「重算」。")
                 bullet("Studio One 的宏旋钮在「外部设备」未注册时收不到 CC → 回到第 2 步检查 Receive From。")
-                bullet("多轨时只有第 1 条轨道跟着变 → 「MIDI 映射」里确认已启用对应轨道数，且每条轨道的宏旋钮学的是自己那一组 CC（轨道 2 = 30/32/34，轨道 3 = 40/42/44…），在「宏控制」页用「扫动目标」逐条 Learn。")
+                bullet("多轨时只有第 1 条轨道跟着变 → 「MIDI 映射」里确认已启用对应轨道数，且每条轨道的宏旋钮学的是自己那一组 CC（轨道 2 = 30/32/34，轨道 3 = 40/42/44…），用该行的「扫动 MIDI CC」逐条 Learn。")
             }
             .padding(6)
         }

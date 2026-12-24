@@ -81,7 +81,6 @@ final class MultiTrackTests: XCTestCase {
     func testSingleTrackKeepsLegacyCCNumbers() {
         let sink = SpySink()
         let strategy = MacroCCStrategy(midi: sink) { _ in }
-        strategy.broadcastAllChannels = false
         strategy.apply(key: KeySignature(root: .G, mode: .major), mapping: mapping(tracks: 1))
         XCTAssertEqual(sink.numbers, [20, 22])
         XCTAssertTrue(sink.sent.allSatisfy { $0.channel == 1 })
@@ -90,7 +89,6 @@ final class MultiTrackTests: XCTestCase {
     func testTwoTracksSendBothCCTriplesWithSameValues() {
         let sink = SpySink()
         let strategy = MacroCCStrategy(midi: sink) { _ in }
-        strategy.broadcastAllChannels = false
         strategy.apply(key: KeySignature(root: .G, mode: .major), mapping: mapping(tracks: 2))
 
         XCTAssertEqual(sink.numbers, [20, 22, 30, 32])
@@ -103,7 +101,6 @@ final class MultiTrackTests: XCTestCase {
     func testFiveTracksSendEveryEnabledGroup() {
         let sink = SpySink()
         let strategy = MacroCCStrategy(midi: sink) { _ in }
-        strategy.broadcastAllChannels = false
         strategy.apply(key: KeySignature(root: .A, mode: .minor), mapping: mapping(tracks: 5))
 
         XCTAssertEqual(sink.numbers, [20, 22, 30, 32, 40, 42, 50, 52, 60, 62])
@@ -115,7 +112,6 @@ final class MultiTrackTests: XCTestCase {
     func testRefreshDoesNotResendUnchangedValues() {
         let sink = SpySink()
         let strategy = MacroCCStrategy(midi: sink) { _ in }
-        strategy.broadcastAllChannels = false
         let m = mapping(tracks: 3)
         let key = KeySignature(root: .C, mode: .major)
 
@@ -146,7 +142,6 @@ final class MultiTrackTests: XCTestCase {
     func testEnablingTrackMidRunSendsOnlyTheNewGroup() {
         let sink = SpySink()
         let strategy = MacroCCStrategy(midi: sink) { _ in }
-        strategy.broadcastAllChannels = false
         let key = KeySignature(root: .G, mode: .major)
 
         strategy.apply(key: key, mapping: mapping(tracks: 1))
@@ -161,7 +156,6 @@ final class MultiTrackTests: XCTestCase {
     func testDisablingTrackStopsSendingIt() {
         let sink = SpySink()
         let strategy = MacroCCStrategy(midi: sink) { _ in }
-        strategy.broadcastAllChannels = false
 
         strategy.apply(key: KeySignature(root: .G, mode: .major), mapping: mapping(tracks: 2))
         sink.reset()
@@ -174,7 +168,6 @@ final class MultiTrackTests: XCTestCase {
     func testSendRawTargetsSingleGroupForLearn() {
         let sink = SpySink()
         let strategy = MacroCCStrategy(midi: sink) { _ in }
-        strategy.broadcastAllChannels = false
         let m = mapping(tracks: 3)
 
         strategy.sendRaw(role: .root, value: 77, mapping: m, groupIndex: 2)
@@ -193,7 +186,6 @@ final class MultiTrackTests: XCTestCase {
     func testSendRawFallsBackToTrackOneForUnknownGroup() {
         let sink = SpySink()
         let strategy = MacroCCStrategy(midi: sink) { _ in }
-        strategy.broadcastAllChannels = false
         strategy.sendRaw(role: .root, value: 10, mapping: mapping(tracks: 1), groupIndex: 4)
         XCTAssertEqual(sink.numbers, [20], "请求了未启用的轨道时退回第 1 轨")
     }
@@ -222,6 +214,58 @@ final class MultiTrackTests: XCTestCase {
 
         controller.send(rawValue: 99, mapping: m)
         XCTAssertEqual(sink.numbers, [24, 34, 44])
+    }
+
+    // MARK: 三合一扫动（MIDI 映射页「扫动 MIDI CC」）
+
+    func testTrackSweepPlanCoversRootScaleIntensityInOrder() throws {
+        let group = TrackCCSet(index: 2, rootCC: 30, scaleCC: 32, intensityCC: 34)
+        let events = TrackSweepPlan.events(for: group)
+
+        let roots = events.filter { $0.parameter == .root }
+        let scales = events.filter { $0.parameter == .scale }
+        let intensities = events.filter { $0.parameter == .intensity }
+
+        XCTAssertEqual(roots.map(\.cc), Array(repeating: 30, count: roots.count))
+        XCTAssertEqual(scales.map(\.cc), Array(repeating: 32, count: scales.count))
+        XCTAssertEqual(intensities.map(\.cc), Array(repeating: 34, count: intensities.count))
+        XCTAssertEqual(roots.map(\.value), [0, 16, 32, 48, 64, 80, 96, 112, 127])
+        XCTAssertEqual(scales.map(\.value), roots.map(\.value), "Scale 扫满与 Root 同样的行程")
+        XCTAssertEqual(intensities.map(\.value), [0, 24, 48, 72, 96, 127])
+
+        // 顺序：先 Root，再 Scale，最后强度
+        let parameters = events.map(\.parameter)
+        XCTAssertEqual(parameters, Array(repeating: .root, count: roots.count)
+            + Array(repeating: .scale, count: scales.count)
+            + Array(repeating: .intensity, count: intensities.count))
+    }
+
+    func testTrackSweepPlanSkipsScaleWhenSendScaleDisabled() {
+        let group = TrackCCSet(index: 3, rootCC: 40, scaleCC: 42, intensityCC: 44)
+        let events = TrackSweepPlan.events(for: group, sendScale: false)
+        XCTAssertFalse(events.contains { $0.parameter == .scale }, "只驱动 Root 时不扫 Scale")
+        XCTAssertTrue(events.contains { $0.parameter == .root })
+        XCTAssertTrue(events.contains { $0.parameter == .intensity })
+        XCTAssertEqual(Set(events.map(\.cc)), [40, 44])
+    }
+
+    // MARK: 通道（不再支持多通道广播）
+
+    func testAlwaysSendsOnConfiguredChannelOnly() {
+        let sink = SpySink()
+        let strategy = MacroCCStrategy(midi: sink) { _ in }
+        var m = mapping(tracks: 2)
+        m.macro.channel = 3
+        strategy.apply(key: KeySignature(root: .G, mode: .major), mapping: m)
+        XCTAssertEqual(Set(sink.sent.map(\.channel)), [3], "只按配置的通道发送，不再广播 16 通道")
+
+        sink.reset()
+        let controller = IntensityOutputController(midi: sink)
+        var mi = m
+        mi.intensity.channel = 4
+        controller.apply(percent: 50, mapping: mi)
+        XCTAssertEqual(Set(sink.sent.map(\.channel)), [4])
+        XCTAssertEqual(sink.numbers, [24, 34])
     }
 
     // MARK: 冲突提示

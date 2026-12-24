@@ -47,9 +47,6 @@ final class MacroCCStrategy: KeyOutputStrategy {
     private var lastRootSent: [Int: Int] = [:]
     private var lastScaleSent: [Int: Int] = [:]
 
-    /// 向全部 16 个通道广播，规避外部设备 / 宏控制的通道过滤。
-    var broadcastAllChannels = true
-
     init(midi: any CCSink, log: @escaping (String) -> Void) {
         self.midi = midi
         self.log = log
@@ -100,9 +97,8 @@ final class MacroCCStrategy: KeyOutputStrategy {
     // MARK: 内部
 
     private func channel(for cfg: MacroControlConfig) -> Int {
-        // 默认单通道：广播会让 MIDI 学习里出现 16 个重复旋钮，只在备选开关打开时才广播。
-        if broadcastAllChannels { return 0 }
-        return MIDIController.clamp(cfg.channel, 1, 16)
+        // 始终单通道：多通道广播会让 MIDI 学习里冒出 16 个重复旋钮，真机上也并不更稳。
+        MIDIController.clamp(cfg.channel, 1, 16)
     }
 
     /// 选出发送目标：指定了轨道就只取那一组（找不到时退回第 1 轨），否则取全部启用轨道。
@@ -175,20 +171,20 @@ final class IntensityOutputController {
 
     init(midi: any CCSink) { self.midi = midi }
 
-    /// 与宏控制一致：默认单通道，只有备选开关打开才广播 16 通道。
-    func channel(mapping: MIDIMapping, broadcast: Bool) -> Int {
-        broadcast ? 0 : MIDIController.clamp(mapping.intensity.channel, 1, 16)
+    /// 与宏控制一致：始终单通道（取映射里填的通道号）。
+    func channel(mapping: MIDIMapping) -> Int {
+        MIDIController.clamp(mapping.intensity.channel, 1, 16)
     }
 
-    func apply(percent: Double, mapping: MIDIMapping, broadcastAllChannels: Bool = false) {
+    func apply(percent: Double, mapping: MIDIMapping) {
         let value = KeyMIDIMapper.intensityCCValue(percent: percent, mapping: mapping)
-        send(rawValue: value, mapping: mapping, broadcastAllChannels: broadcastAllChannels)
+        send(rawValue: value, mapping: mapping)
     }
 
     /// 直接发一个指定值（Learn 时扫动用，不改变强度状态）。
     /// `groupIndex` 为空 → 发给全部已启用轨道；指定轨道 → 只发那一组。
-    func send(rawValue: Int, mapping: MIDIMapping, broadcastAllChannels: Bool = false, groupIndex: Int? = nil) {
-        let ch = channel(mapping: mapping, broadcast: broadcastAllChannels)
+    func send(rawValue: Int, mapping: MIDIMapping, groupIndex: Int? = nil) {
+        let ch = channel(mapping: mapping)
         let all = mapping.activeTrackCCs
         var targets = all
         if let groupIndex {
@@ -200,5 +196,39 @@ final class IntensityOutputController {
                         value: MIDIController.clamp(rawValue, 0, 127),
                         channel: ch)
         }
+    }
+}
+
+// MARK: - 单轨三合一 Learn 扫动
+
+/// 「扫动 MIDI CC」按钮用的事件序列：一条轨道依次扫动 Root → Scale → 强度三条 CC，
+/// 各扫满行程（0…127）后回到当前值。抽成纯函数便于测试，AppState 只负责按节拍播放。
+enum TrackSweepPlan {
+    struct Event: Equatable {
+        enum Parameter: String { case root, scale, intensity }
+        let parameter: Parameter
+        let cc: Int
+        let value: Int
+    }
+
+    /// 12 音级 / 调式行程的扫动值：0 起每 16 一档，补上 127。
+    static let macroValues: [Int] = {
+        var values = stride(from: 0, through: 127, by: 16).map { $0 }
+        if values.last != 127 { values.append(127) }
+        return values
+    }()
+
+    /// 强度行程的扫动值。
+    static let intensityValues: [Int] = [0, 24, 48, 72, 96, 127]
+
+    /// `sendScale` 为 false（只驱动 Root 旋钮）时不扫 Scale，免得误学一条不会变的 CC。
+    static func events(for group: TrackCCSet, sendScale: Bool = true) -> [Event] {
+        var events: [Event] = []
+        events += macroValues.map { Event(parameter: .root, cc: group.rootCC, value: $0) }
+        if sendScale {
+            events += macroValues.map { Event(parameter: .scale, cc: group.scaleCC, value: $0) }
+        }
+        events += intensityValues.map { Event(parameter: .intensity, cc: group.intensityCC, value: $0) }
+        return events
     }
 }

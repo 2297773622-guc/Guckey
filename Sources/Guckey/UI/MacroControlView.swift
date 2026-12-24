@@ -62,7 +62,7 @@ struct MacroControlView: View {
                 }
                 VStack(alignment: .leading, spacing: 6) {
                     Text("通道").font(.caption2).foregroundColor(.secondary)
-                    Text(appState.broadcastAllChannels ? "1–16 广播" : "\(appState.mapping.macro.channel)")
+                    Text("\(appState.mapping.macro.channel)")
                         .font(.system(size: 13, weight: .medium, design: .monospaced))
                     Text(appState.mapping.enabledTrackCount > 1
                          ? "同时控制 \(appState.mapping.enabledTrackCount) 条轨道"
@@ -134,7 +134,7 @@ struct MacroControlView: View {
                 step(1, "插件挂好后，打开插件顶部的「宏控制」（Macro Control）面板。")
                 step(2, "选中 Knob 1 → 上面板「添加目标」→ 参数树里选插件的 Key；Knob 2 → 添加目标 → Scale。")
                 step(3, "选项 → 外部设备 → 添加「新建键盘」，接收自 = \(appState.mapping.virtualSourceName)，MIDI 通道只勾 1。")
-                step(4, "右键 Knob 1 → Control Link / MIDI 学习，然后点下面「扫动 CC#\(appState.mapping.macro.rootCC)」，让宿主学到这条 CC；Knob 2 同理学 CC#\(appState.mapping.macro.scaleCC)。")
+                step(4, "右键 Knob 1 → Control Link / MIDI 学习，然后点下面「扫动 Root 旋钮」，让宿主学到这条 CC；Knob 2 同理学「扫动 Scale 旋钮」。")
                 if appState.mapping.enabledTrackCount > 1 {
                     step(5, "多轨（当前 \(appState.mapping.enabledTrackCount) 条轨道）：每条轨道各建一套宏旋钮，分别学习自己那一组 CC —— \(trackCCSummary)。在「宏控制」页底部的「扫动目标」里选轨道，再点扫动按钮逐条 Learn。")
                     step(6, "换一首歌，或点「重申当前基调」，所有轨道的插件 Key / Scale 应同时跟着变。")
@@ -176,11 +176,6 @@ struct MacroControlView: View {
                     stepperField("高档 CC", value: macroBinding(\.rootHigh), range: 0...127)
                     Toggle("同时发 Scale", isOn: macroBinding(\.sendScale))
                         .font(.caption)
-                    Toggle("16 通道广播（备选）", isOn: Binding(
-                        get: { appState.broadcastAllChannels },
-                        set: { appState.broadcastAllChannels = $0 }
-                    ))
-                    .font(.caption)
                 }
 
                 Divider()
@@ -189,10 +184,10 @@ struct MacroControlView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("修音插件").font(.caption2).foregroundColor(.secondary)
                         Picker("", selection: pluginBinding) {
-                            Text("自定义").tag("")
                             ForEach(TuningPluginPreset.all) { preset in
                                 Text(preset.name).tag(preset.id)
                             }
+                            Text("自定义").tag("")
                         }
                         .labelsHidden()
                         .frame(width: 200)
@@ -359,15 +354,18 @@ struct MacroControlView: View {
                 }
             }
             HStack(spacing: 10) {
-                Button("扫动 Root CC#\(sweepTarget.rootCC)") {
+                Button("扫动 Root 旋钮") {
                     appState.sweep(role: .root, groupIndex: sweepTarget.index)
                 }
-                Button("扫动 Scale CC#\(sweepTarget.scaleCC)") {
+                .help("扫动当前轨道的 Root 旋钮 CC#\(sweepTarget.rootCC)，供 Studio One MIDI 学习")
+                Button("扫动 Scale 旋钮") {
                     appState.sweep(role: .scale, groupIndex: sweepTarget.index)
                 }
-                Button("扫动强度 CC#\(sweepTarget.intensityCC)（用于 Learn）") {
+                .help("扫动当前轨道的 Scale 旋钮 CC#\(sweepTarget.scaleCC)，供 Studio One MIDI 学习")
+                Button("扫动强度旋钮") {
                     appState.sweepIntensity(groupIndex: sweepTarget.index)
                 }
+                .help("扫动当前轨道的强度 CC#\(sweepTarget.intensityCC)，供 Studio One MIDI 学习")
             }
         }
         .font(.caption)

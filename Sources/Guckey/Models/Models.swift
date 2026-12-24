@@ -577,9 +577,13 @@ struct TuningPluginPreset: Identifiable, Hashable {
     /// Minor 在列表里的位置，1 起。
     let minorIndex: Int
 
+    /// 顺序即下拉列表顺序；「自定义」由 UI 追加在最后。
+    /// 注意：`id` 一旦发布就不能改（老用户配置里存的是它），改名只改 `name`。
     static let all: [TuningPluginPreset] = [
-        TuningPluginPreset(id: "autotunepro", name: "Auto-Tune Pro",
+        TuningPluginPreset(id: "autotunepro", name: "Auto-Tune Pro (9/X)",
                            scaleCount: 29, majorIndex: 1, minorIndex: 2),
+        TuningPluginPreset(id: "autotunepro11", name: "Auto-Tune Pro 11",
+                           scaleCount: 15, majorIndex: 2, minorIndex: 3),
         TuningPluginPreset(id: "autotuneadvanced", name: "Auto-Tune Advanced",
                            scaleCount: 15, majorIndex: 2, minorIndex: 3),
         TuningPluginPreset(id: "autotune2026", name: "Auto-Tune (2026)",
@@ -602,8 +606,7 @@ struct TuningPluginPreset: Identifiable, Hashable {
 }
 
 struct MacroControlConfig: Codable, Equatable {
-    /// 只在单通道发送（默认 1）——广播 16 通道会让 MIDI 学习里冒出 16 个重复旋钮。
-    /// 只有宿主确实按通道过滤、单通道收不到时，才打开 `broadcastAllChannels` 备选。
+    /// 发送通道（默认 1）。始终按这里填的单通道发送，不做多通道广播。
     var channel: Int = 1
     var rootCC: Int = 20
     var scaleCC: Int = 22
@@ -697,7 +700,7 @@ struct IntensityMapping: Codable, Equatable {
 /// 一条轨道对应的 CC 编号组（Root / Scale / 强度）。
 ///
 /// 背景：Studio One 的外部设备 / Control Link 按 CC 编号学习，同一组 CC 只能绑到一个轨道的
-/// 宏旋钮上；真机上「多通道广播」又不如「单通道 + 不同 CC 编号」稳。所以同时控制 N 条轨道
+/// 宏旋钮上；多通道广播在真机上也不如「单通道 + 不同 CC 编号」稳。所以同时控制 N 条轨道
 /// （同一条修音插件挂在多条轨道上）的做法是：每条轨道用一组独立编号的 CC，Guckey 把相同的
 /// 数值同时发给所有已启用的组。各组的参数（档位数、校准、Major/Minor 值）完全相同，只有
 /// CC 编号不同。

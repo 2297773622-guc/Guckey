@@ -187,20 +187,26 @@ final class MacroControlTests: XCTestCase {
 
     /// 预设只是把「档位数 + Major/Minor 落在第几项」填好，数值按厂商列表核对。
     func testPluginPresetsMatchManuals() throws {
-        XCTAssertEqual(TuningPluginPreset.all.count, 5)
+        XCTAssertEqual(TuningPluginPreset.all.count, 6)
 
         let pro = try XCTUnwrap(TuningPluginPreset.find("autotunepro"))
+        XCTAssertEqual(pro.name, "Auto-Tune Pro (9/X)", "旧 id 不变，名字标注适用版本")
         XCTAssertEqual(pro.scaleCount, 29)
         XCTAssertEqual(pro.majorIndex, 1)
         XCTAssertEqual(pro.minorIndex, 2)
+
+        // Auto-Tune Pro 11 与 Auto-Tune (2026) 的调式列表结构完全相同
+        let pro11 = try XCTUnwrap(TuningPluginPreset.find("autotunepro11"))
+        XCTAssertEqual(pro11.name, "Auto-Tune Pro 11")
+        let year2026 = try XCTUnwrap(TuningPluginPreset.find("autotune2026"))
+        XCTAssertEqual(pro11.scaleCount, year2026.scaleCount)
+        XCTAssertEqual(pro11.majorIndex, year2026.majorIndex)
+        XCTAssertEqual(pro11.minorIndex, year2026.minorIndex)
 
         let advanced = try XCTUnwrap(TuningPluginPreset.find("autotuneadvanced"))
         XCTAssertEqual(advanced.scaleCount, 15)
         XCTAssertEqual(advanced.majorIndex, 2)
         XCTAssertEqual(advanced.minorIndex, 3)
-
-        let year2026 = try XCTUnwrap(TuningPluginPreset.find("autotune2026"))
-        XCTAssertEqual(year2026.scaleCount, 15)
 
         let waves = try XCTUnwrap(TuningPluginPreset.find("wavestune"))
         XCTAssertEqual(waves.scaleCount, 44)
@@ -217,6 +223,11 @@ final class MacroControlTests: XCTestCase {
         XCTAssertNil(TuningPluginPreset.find(""), "空串代表自定义")
         XCTAssertNil(TuningPluginPreset.find(nil))
         XCTAssertNil(TuningPluginPreset.find("unknown-plugin"), "未知 id 回落到自定义")
+
+        // 列表顺序：Pro (9/X) → Pro 11 → Advanced → 2026 → Waves → Topline
+        XCTAssertEqual(TuningPluginPreset.all.map(\.id),
+                       ["autotunepro", "autotunepro11", "autotuneadvanced",
+                        "autotune2026", "wavestune", "toplinevocaltune"])
     }
 
     /// 落点仍然是「等分后取第 N 段」——预设没有改公式，只是换了入参。

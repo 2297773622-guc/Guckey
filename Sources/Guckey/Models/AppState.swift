@@ -55,13 +55,6 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
         }
     }
     @Published var mapping: MIDIMapping
-    /// 备选：向全部 16 个通道广播。默认关闭——广播会让 MIDI 学习里冒出 16 个重复旋钮。
-    @Published var broadcastAllChannels: Bool {
-        didSet {
-            settings.broadcastAllChannels = broadcastAllChannels
-            macroStrategy.broadcastAllChannels = broadcastAllChannels
-        }
-    }
 
     /// 伴奏消音总开关。
     ///
@@ -135,7 +128,6 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
         opacity = SettingsStore.shared.opacity
         isFloatingVisible = SettingsStore.shared.floatingVisible
         demoMode = SettingsStore.shared.demoMode
-        broadcastAllChannels = SettingsStore.shared.broadcastAllChannels
         voxMinusEnabled = SettingsStore.shared.voxMinusEnabled
         cloudConfig = SettingsStore.shared.cloudConfig
         stabilizerConfig = SettingsStore.shared.stabilizerConfig
@@ -160,7 +152,7 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
         refreshLocalStores()
         // 让插件一启动就跟按钮状态对齐，避免上次退出时留下的旧值继续生效。
         writeVoxMinusState()
-        log("Guckey 就绪：三级基调决策 + 宏控制 CC（Root #\(mapping.macro.rootCC) / Scale #\(mapping.macro.scaleCC)\(mapping.enabledTrackCount > 1 ? "，共 \(mapping.enabledTrackCount) 轨" : "")，通道 \(broadcastAllChannels ? "1–16 广播" : "\(mapping.macro.channel)")")
+        log("Guckey 就绪：三级基调决策 + 宏控制 CC（Root #\(mapping.macro.rootCC) / Scale #\(mapping.macro.scaleCC)\(mapping.enabledTrackCount > 1 ? "，共 \(mapping.enabledTrackCount) 轨" : "")，通道 \(mapping.macro.channel)")
 
         // 0.12s ≈ 首帧 + 一次事件循环，用户已经能看到窗口再动手。
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
@@ -187,7 +179,6 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
             DispatchQueue.main.async { self?.log(message) }
         }
 
-        macroStrategy.broadcastAllChannels = broadcastAllChannels
         midi.start(sourceName: mapping.virtualSourceName)
 
         mediaMonitor.onChange = { [weak self] identity in
@@ -611,8 +602,7 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
         let now = Date()
         guard force || now.timeIntervalSince(lastIntensitySend) > 0.05 else { return }
         lastIntensitySend = now
-        intensityController.apply(percent: intensity, mapping: mapping,
-                                  broadcastAllChannels: broadcastAllChannels)
+        intensityController.apply(percent: intensity, mapping: mapping)
     }
 
     /// 强度 CC 的 Learn 扫动：让宿主一定能看到这条 CC，扫完回到当前强度值。
@@ -638,8 +628,46 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
             }
             self.intensityController.send(rawValue: values[index],
                                           mapping: self.mapping,
-                                          broadcastAllChannels: self.broadcastAllChannels,
                                           groupIndex: target.index)
+            index += 1
+        }
+    }
+
+    /// 单条轨道的「三合一」Learn 扫动：依次扫 Root → Scale → 强度，扫完回到当前值。
+    ///
+    /// 「MIDI 映射」页每条扩展轨道旁的「扫动 MIDI CC」按钮调用它；一次把该轨道的三条 CC
+    /// 都扫一遍，用户在 Studio One 里按同样顺序逐个旋钮点 MIDI 学习即可。
+    func sweepTrack(groupIndex: Int) {
+        guard midi.isReady else { return }
+        sweepTimer?.invalidate()
+        let target = mapping.activeTrackCCs.first { $0.index == groupIndex }
+            ?? mapping.activeTrackCCs[0]
+        let events = TrackSweepPlan.events(for: target, sendScale: mapping.macro.sendScale)
+        var index = 0
+        lastCalibrationValue = "轨道 \(target.index) 扫动中：Root → Scale → 强度…"
+        sweepTimer = Timer.scheduledTimer(withTimeInterval: 0.16, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            if index >= events.count {
+                timer.invalidate()
+                self.sweepTimer = nil
+                self.macroStrategy.resend(key: self.currentKey, mapping: self.mapping)
+                self.lastIntensitySend = .distantPast
+                self.sendIntensity(force: true)
+                self.lastCalibrationValue = "轨道 \(target.index) 扫动结束，已回到当前值"
+                return
+            }
+            let event = events[index]
+            switch event.parameter {
+            case .root:
+                self.macroStrategy.sendRaw(role: .root, value: event.value,
+                                           mapping: self.mapping, groupIndex: target.index)
+            case .scale:
+                self.macroStrategy.sendRaw(role: .scale, value: event.value,
+                                           mapping: self.mapping, groupIndex: target.index)
+            case .intensity:
+                self.intensityController.send(rawValue: event.value,
+                                              mapping: self.mapping, groupIndex: target.index)
+            }
             index += 1
         }
     }

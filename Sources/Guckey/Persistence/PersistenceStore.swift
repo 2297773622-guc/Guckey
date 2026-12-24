@@ -24,7 +24,6 @@ final class SettingsStore {
         static let detectionMode = "vta.detection.mode"
         static let intensity = "vta.intensity"
         static let demoMode = "vta.detector.demo"
-        static let broadcastAllChannels = "vta.midi.broadcastAllChannels"
         static let schemaVersion = "vta.schema.version"
         /// 存储键是历史遗留名字，**不要改** —— 改了等于把用户已保存的连接配置丢弃一次。
         static let cloudConfig = "guckey.feishu.json"
@@ -140,11 +139,6 @@ final class SettingsStore {
     var demoMode: Bool {
         get { boolValue(for: Key.demoMode, default: false) }
         set { defaults.set(newValue, forKey: Key.demoMode) }
-    }
-
-    var broadcastAllChannels: Bool {
-        get { boolValue(for: Key.broadcastAllChannels, default: false) }
-        set { defaults.set(newValue, forKey: Key.broadcastAllChannels) }
     }
 
     /// 伴奏消音开关。默认开 —— 插件插上就工作，和它自己的默认一致。
