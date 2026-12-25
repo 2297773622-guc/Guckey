@@ -96,6 +96,13 @@ final class MediaRemoteBridge {
         return tracker.consecutiveEmpty
     }
 
+    /// 系统睡眠/唤醒或播放器启动后允许低频重试，不能因启动时连续空就永久放弃。
+    func resetAvailability() {
+        trackerLock.lock()
+        tracker = MediaRemoteAvailabilityTracker(emptyThreshold: tracker.emptyThreshold)
+        trackerLock.unlock()
+    }
+
     private func record(_ hasData: Bool) {
         trackerLock.lock()
         tracker.record(hasData: hasData)
@@ -145,7 +152,7 @@ final class MediaRemoteBridge {
             getInfo(DispatchQueue.main, callback.block)
             // 系统在无「正在播放」时可能永不回调：兜底超时，避免轮询卡死
             self?.queue.asyncAfter(deadline: .now() + 0.6) {
-                callback.fireOnce(nil)
+                DispatchQueue.main.async { callback.fireOnce(nil) }
             }
         }
     }
@@ -200,22 +207,33 @@ final class MediaMonitor {
     /// 当前曲目变化时回调（主线程）。nil = 当前没有可识别的歌曲。
     var onChange: ((SongIdentity?) -> Void)?
 
+    // 以下状态全部只在主线程访问。Timer、adapter 回调、bridge 回调和
+    // AppleScript 完成回调都统一回到主线程后再修改。
     private(set) var current: SongIdentity?
     private(set) var lastSource: String = "未启动"
 
     let adapter: MediaRemoteAdapterClient
     private let bridge = MediaRemoteBridge()
+    private let appleScriptQueue = DispatchQueue(label: "guckey.media.applescript", qos: .utility)
     private var timer: Timer?
-    private var pollInterval: TimeInterval = 2.0
-    private var inFlight = false
+    private let pollInterval: TimeInterval = 2.0
     private var lastEmittedKey: String = ""
     private var started = false
 
-    /// adapter 静默多久后认为「可能没有在播」并打一次 `get` 探针。
-    /// 播放中的曲目 elapsedTime 每秒变一次，正常不会静默这么久。
+    /// legacy 请求代次：adapter 进入 streaming 或收到新事件后，旧 legacy 结果立即失效。
+    private var legacyGeneration: UInt64 = 0
+    private var legacyInFlightGeneration: UInt64?
+    private var lastLegacyAttempt = Date.distantPast
+    private var lastRecoveryAttempt = Date.distantPast
+
+    /// adapter 探针单飞，并用事件序号拒绝“慢探针覆盖新 stream 事件”。
     private let adapterSilenceTimeout: TimeInterval = 45
+    private let mediaRemoteRecoveryInterval: TimeInterval = 30
     private var lastProbeAt = Date.distantPast
     private var lastAdapterTrack: MediaRemoteAdapterClient.Track?
+    private var probeInFlight = false
+    private var probeRequestID: UInt64 = 0
+    private var adapterEventSequence: UInt64 = 0
 
     init(adapter: MediaRemoteAdapterClient = MediaRemoteAdapterClient()) {
         self.adapter = adapter
@@ -223,7 +241,6 @@ final class MediaMonitor {
 
     var isMediaRemoteAvailable: Bool { bridge.isAvailable }
 
-    /// 启动时界面显示的首选来源（真正在用的那条链路）。
     var preferredSourceLabel: String {
         if adapter.isUsable { return "流媒体适配器" }
         return bridge.isAvailable ? "MediaRemote" : "降级（AppleScript / 窗口标题）"
@@ -233,21 +250,11 @@ final class MediaMonitor {
         guard !started else { return }
         started = true
 
-        adapter.onTrack = { [weak self] track in self?.handleAdapterTrack(track) }
+        adapter.onTrack = { [weak self] track in
+            self?.handleAdapterTrack(track, fromProbe: false)
+        }
         adapter.onStatusChange = { [weak self] status in
-            guard let self else { return }
-            switch status {
-            case .failed(let reason):
-                self.lastSource = "降级（\(reason)）"
-                // 立即走一次兜底链路，别让界面空等到下一轮定时。
-                self.pollLegacyChain()
-            case .streaming:
-                self.lastSource = "流媒体适配器"
-            case .checking:
-                self.lastSource = "适配器自检中"
-            case .idle:
-                break
-            }
+            self?.handleAdapterStatus(status)
         }
         adapter.start()
 
@@ -260,12 +267,15 @@ final class MediaMonitor {
 
     func stop() {
         started = false
+        legacyGeneration &+= 1
+        legacyInFlightGeneration = nil
+        probeRequestID &+= 1
+        probeInFlight = false
         timer?.invalidate()
         timer = nil
         adapter.stop()
     }
 
-    /// 切歌 / 用户点「立即刷新」时调用，绕过下一轮定时。
     func refreshNow() {
         if adapter.isStreaming {
             probeAdapterOnDemand()
@@ -274,12 +284,32 @@ final class MediaMonitor {
         }
     }
 
-    // MARK: 定时
+    // MARK: 状态与定时
+
+    private func handleAdapterStatus(_ status: MediaRemoteAdapterClient.Status) {
+        guard started else { return }
+        switch status {
+        case .failed(let reason):
+            legacyGeneration &+= 1
+            legacyInFlightGeneration = nil
+            probeRequestID &+= 1
+            probeInFlight = false
+            lastSource = "降级（\(reason)）"
+            pollLegacyChain()
+        case .streaming:
+            legacyGeneration &+= 1
+            legacyInFlightGeneration = nil
+            lastSource = "流媒体适配器"
+        case .checking:
+            lastSource = "适配器自检中"
+        case .idle:
+            break
+        }
+    }
 
     private func tick() {
+        guard started else { return }
         if adapter.isStreaming {
-            // 主链路在工作：不再去打已经失效的 MediaRemote / AppleScript，
-            // 只做静默兜底（暂停 vs 播放器已退出）。
             if let track = lastAdapterTrack, !track.title.isEmpty || !track.artist.isEmpty {
                 lastSource = "流媒体适配器"
             } else {
@@ -292,25 +322,54 @@ final class MediaMonitor {
     }
 
     private func checkAdapterSilence() {
-        guard current != nil else { return }
+        guard current != nil, !probeInFlight else { return }
         let last = adapter.lastEventAt ?? Date.distantPast
-        let silentFor = Date().timeIntervalSince(last)
-        guard silentFor >= adapterSilenceTimeout else { return }
+        guard Date().timeIntervalSince(last) >= adapterSilenceTimeout else { return }
         guard Date().timeIntervalSince(lastProbeAt) >= adapterSilenceTimeout else { return }
         probeAdapterOnDemand()
     }
 
     private func probeAdapterOnDemand() {
+        guard started, adapter.isStreaming, !probeInFlight else { return }
+        probeInFlight = true
+        probeRequestID &+= 1
+        let requestID = probeRequestID
+        let eventSequence = adapterEventSequence
         lastProbeAt = Date()
-        adapter.probeOnce { [weak self] track in
-            guard let self else { return }
-            self.handleAdapterTrack(track)
+
+        adapter.probeOnce { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self, self.started else { return }
+                if self.probeRequestID == requestID { self.probeInFlight = false }
+                guard self.adapter.isStreaming,
+                      self.probeRequestID == requestID,
+                      self.adapterEventSequence == eventSequence else { return }
+                switch result {
+                case .success(let track):
+                    self.handleAdapterTrack(track, fromProbe: true)
+                case .failure(let error):
+                    if let probeError = error as? MediaRemoteAdapterClient.ProbeError,
+                       case .busy = probeError {
+                        return
+                    }
+                    // 探针失败只更新诊断，不清空当前歌曲。
+                    self.lastSource = "流媒体适配器（探针失败）"
+                }
+            }
         }
     }
 
-    // MARK: 主链路（adapter）
+    // MARK: adapter 主链路
 
-    private func handleAdapterTrack(_ track: MediaRemoteAdapterClient.Track?) {
+    private func handleAdapterTrack(_ track: MediaRemoteAdapterClient.Track?, fromProbe: Bool) {
+        guard started else { return }
+        if !fromProbe {
+            adapterEventSequence &+= 1
+            legacyGeneration &+= 1
+            legacyInFlightGeneration = nil
+        } else {
+            guard adapter.isStreaming else { return }
+        }
         lastAdapterTrack = track
         guard let track, !track.title.isEmpty || !track.artist.isEmpty else {
             lastSource = adapter.isStreaming ? "流媒体适配器（无曲目）" : "不可用"
@@ -321,46 +380,75 @@ final class MediaMonitor {
         emit(title: track.title, artist: track.artist, isPlaying: track.isPlaying, bundleID: track.bundleID)
     }
 
-    // MARK: 兜底链路
+    // MARK: legacy 兜底链路
+
+    private func isCurrentLegacy(_ generation: UInt64) -> Bool {
+        started && legacyGeneration == generation && legacyInFlightGeneration == generation && !adapter.isStreaming
+    }
 
     private func pollLegacyChain() {
-        guard !inFlight else { return }
-        inFlight = true
+        guard started, !adapter.isStreaming, legacyInFlightGeneration == nil else { return }
+        lastLegacyAttempt = Date()
+        legacyGeneration &+= 1
+        let generation = legacyGeneration
+        legacyInFlightGeneration = generation
+
+        let now = Date()
+        if bridge.hasSymbols, !bridge.isAvailable,
+           now.timeIntervalSince(lastRecoveryAttempt) >= mediaRemoteRecoveryInterval {
+            bridge.resetAvailability()
+            lastRecoveryAttempt = now
+        }
 
         if bridge.isAvailable {
             bridge.fetch { [weak self] track in
-                guard let self else { return }
-                if let track, !track.title.isEmpty {
-                    self.lastSource = "MediaRemote"
-                    self.emit(title: track.title, artist: track.artist, isPlaying: track.isPlaying)
-                    self.inFlight = false
-                    return
+                DispatchQueue.main.async {
+                    guard let self, self.isCurrentLegacy(generation) else { return }
+                    if let track, !track.title.isEmpty {
+                        self.lastSource = "MediaRemote"
+                        self.emit(title: track.title, artist: track.artist, isPlaying: track.isPlaying)
+                        self.legacyInFlightGeneration = nil
+                        return
+                    }
+                    self.fallbackAfterMediaRemoteMiss(generation)
                 }
-                self.fallbackAfterMediaRemoteMiss()
             }
         } else {
-            fallbackAfterMediaRemoteMiss()
+            fallbackAfterMediaRemoteMiss(generation)
         }
     }
 
-    private func fallbackAfterMediaRemoteMiss() {
-        if let apple = Self.appleScriptNowPlaying() {
-            lastSource = "AppleScript"
-            emit(title: apple.title, artist: apple.artist, isPlaying: apple.isPlaying)
-            inFlight = false
-            return
+    private func fallbackAfterMediaRemoteMiss(_ generation: UInt64) {
+        guard isCurrentLegacy(generation) else { return }
+        let musicRunning = NSWorkspace.shared.runningApplications.contains {
+            $0.bundleIdentifier == "com.apple.Music" && $0.isFinishedLaunching
         }
-        if let window = Self.windowTitleNowPlaying() {
-            lastSource = "窗口标题"
-            emit(title: window.title, artist: window.artist, isPlaying: true)
-        } else {
-            lastSource = bridge.hasSymbols && bridge.isAvailable ? "MediaRemote（无曲目）" : "不可用"
-            emit(title: "", artist: "", isPlaying: false)
+        let spotifyRunning = NSWorkspace.shared.runningApplications.contains {
+            $0.bundleIdentifier == "com.spotify.client" && $0.isFinishedLaunching
         }
-        inFlight = false
+
+        appleScriptQueue.async { [weak self] in
+            let apple = Self.appleScriptNowPlaying(musicRunning: musicRunning, spotifyRunning: spotifyRunning)
+            DispatchQueue.main.async {
+                guard let self, self.isCurrentLegacy(generation) else { return }
+                if let apple {
+                    self.lastSource = "AppleScript"
+                    self.emit(title: apple.title, artist: apple.artist, isPlaying: apple.isPlaying)
+                    self.legacyInFlightGeneration = nil
+                    return
+                }
+                if let window = Self.windowTitleNowPlaying() {
+                    self.lastSource = "窗口标题"
+                    self.emit(title: window.title, artist: window.artist, isPlaying: true)
+                } else {
+                    self.lastSource = self.bridge.hasSymbols && self.bridge.isAvailable ? "MediaRemote（无曲目）" : "不可用"
+                    self.emit(title: "", artist: "", isPlaying: false)
+                }
+                self.legacyInFlightGeneration = nil
+            }
+        }
     }
 
-    /// 只有归一化键变化时才回调，避免每 2 秒刷一次 UI / 触发静默期。
     private func emit(title: String, artist: String, isPlaying: Bool, bundleID: String? = nil) {
         guard !title.isEmpty || !artist.isEmpty else {
             if current != nil {
@@ -380,12 +468,11 @@ final class MediaMonitor {
         onChange?(identity)
     }
 
-    // MARK: AppleScript 兜底
+    // MARK: AppleScript 兜底（后台串行执行）
 
-    private static func appleScriptNowPlaying() -> (title: String, artist: String, isPlaying: Bool)? {
-        // Music.app
-        if let running = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == "com.apple.Music" }),
-           running.isFinishedLaunching {
+    private static func appleScriptNowPlaying(musicRunning: Bool,
+                                              spotifyRunning: Bool) -> (title: String, artist: String, isPlaying: Bool)? {
+        if musicRunning {
             let src = """
             tell application "Music"
                 if player state is playing then
@@ -401,8 +488,7 @@ final class MediaMonitor {
             }
         }
 
-        // Spotify
-        if NSWorkspace.shared.runningApplications.contains(where: { $0.bundleIdentifier == "com.spotify.client" }) {
+        if spotifyRunning {
             let src = """
             tell application "Spotify"
                 if player state is playing then
@@ -443,8 +529,8 @@ final class MediaMonitor {
         var best: String?
         for window in info {
             let owner = (window[kCGWindowOwnerName as String] as? String ?? "").lowercased()
-            let title = window[kCGWindowName as String] as? String ?? ""
-            let layer = window[kCGWindowLayer as String] as? Int ?? 0
+            let title = (window[kCGWindowName as String] as? String ?? "")
+            let layer = (window[kCGWindowLayer as String] as? Int) ?? 0
             guard layer == 0, title.count >= 2, !owner.isEmpty else { continue }
             guard playerHints.contains(where: { owner.contains($0) }) else { continue }
             if best == nil || title.contains(" - ") { best = title }

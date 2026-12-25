@@ -21,7 +21,7 @@ struct StudioOneGuideView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Studio One 配置指南").font(.title2.bold())
-            Text("按下面 7 步配一次，之后换歌自动跟随。")
+            Text("按下面 8 步配一次，之后换歌自动跟随。")
                 .font(.caption).foregroundColor(.secondary)
         }
     }
@@ -67,7 +67,7 @@ struct StudioOneGuideView: View {
     private var steps: [String] {
         [
             "确认 Guckey 已在「设置 → 虚拟 MIDI 源」创建端点（默认 \(appState.mapping.virtualSourceName)）。",
-            "Studio One → 选项 → 外部设备 → 添加… → 新建键盘：名称填 Guckey，接收自选 \(appState.mapping.virtualSourceName)，**MIDI 通道只勾 1**（Guckey 默认单通道发送）。",
+            channelStep,
             "打开宏控制面板（宏控制视图）。右键 Knob → 分配 / Control Link → MIDI 学习，然后在本工具「宏控制」页点「扫动 Root 旋钮」，让 Knob 学到 Root。",
             "新建一个空 Knob，添加目标 = 修音插件的 Scale 参数，同样学习 CC#\(appState.mapping.macro.scaleCC)（对应「扫动 Scale 旋钮」按钮）。",
             "对插件的 Key / Scale 参数上的映射确认一次：宏旋钮 → 添加目标 → 选择插件与参数。之后旋钮数值变化会直接改插件。",
@@ -80,10 +80,10 @@ struct StudioOneGuideView: View {
     private var keyCard: some View {
         GroupBox(label: Label("当前 CC 编号", systemImage: "number")) {
             VStack(alignment: .leading, spacing: 4) {
-                row("Root", "CC#\(appState.mapping.macro.rootCC)", "12 档，现在 \(appState.currentKey.displayName) → \(appState.rootCCValue)")
+                row("Root", "CC#\(appState.mapping.macro.rootCC)", appState.hasCurrentResult ? "12 档，现在 \(appState.currentKey.displayName) → \(appState.rootCCValue)" : "12 档，等待稳定结果")
                 row("Scale", "CC#\(appState.mapping.macro.scaleCC)", "\(scaleLabel)，Major=\(appState.mapping.macro.majorValue) / Minor=\(appState.mapping.macro.minorValue)")
                 row("强度", "CC#\(appState.mapping.intensity.ccNumber)", "\(Int(appState.intensity))% → \(KeyMIDIMapper.intensityCCValue(percent: appState.intensity, mapping: appState.mapping))")
-                row("通道", "\(appState.mapping.macro.channel)", "单通道发送，不做多通道广播")
+                row("通道", "Root/Scale \(appState.mapping.macro.channel)", "强度通道 \(appState.mapping.intensity.channel)；各自单通道发送，不做多通道广播")
                 row("多轨", appState.mapping.enabledTrackCount > 1 ? "\(appState.mapping.enabledTrackCount) 条轨道" : "单轨",
                     appState.mapping.enabledTrackCount > 1
                         ? appState.mapping.activeTrackCCs.map { "轨\($0.index) #\($0.rootCC)/\($0.scaleCC)/\($0.intensityCC)" }.joined(separator: " · ")
@@ -113,6 +113,15 @@ struct StudioOneGuideView: View {
             return "\(preset.name) \(preset.scaleCount) 项"
         }
         return "\(appState.mapping.macro.scaleSteps) 项等分"
+    }
+
+    private var channelStep: String {
+        let macroChannel = appState.mapping.macro.channel
+        let intensityChannel = appState.mapping.intensity.channel
+        if macroChannel == intensityChannel {
+            return "Studio One → 选项 → 外部设备 → 添加… → 新建键盘：名称填 Guckey，接收自选 \(appState.mapping.virtualSourceName)，MIDI 通道勾 \(macroChannel)。"
+        }
+        return "Studio One → 选项 → 外部设备 → 添加… → 新建键盘：名称填 Guckey，接收自选 \(appState.mapping.virtualSourceName)；Root/Scale 勾通道 \(macroChannel)，强度使用通道 \(intensityChannel)（通道不同时需再建一个外部设备）。"
     }
 
     private func row(_ title: String, _ value: String, _ note: String) -> some View {

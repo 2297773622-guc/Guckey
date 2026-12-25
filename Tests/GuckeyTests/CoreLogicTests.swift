@@ -42,6 +42,36 @@ final class CoreLogicTests: XCTestCase {
             return XCTFail("YIN 未能估计出基频")
         }
         XCTAssertEqual(f0, frequency, accuracy: 8.0)
+        let estimate = YINPitchEstimator.estimateWithClarity(samples, sampleRate: sampleRate)
+        XCTAssertGreaterThan(estimate?.clarity ?? 0, 0.9)
+    }
+
+    func testAntiAliasDecimatorAttenuatesFoldedHighFrequency() {
+        let inputRate = 48_000.0
+        let count = 4096
+        let samples = (0..<count).map { i -> Float in
+            let low = sin(2.0 * Double.pi * 440.0 * Double(i) / inputRate)
+            let high = sin(2.0 * Double.pi * 10_000.0 * Double(i) / inputRate)
+            return Float(0.25 * low + 0.5 * high)
+        }
+        var decimator = AntiAliasDecimator()
+        var output: [Float] = []
+        let outputRate = decimator.decimate(samples, from: inputRate, factor: 4, into: &output)
+
+        XCTAssertEqual(outputRate, 12_000)
+        XCTAssertEqual(output.count, 1024)
+
+        // 10 kHz 在未滤波的 12 kHz 抽稀结果中会折叠成 2 kHz。
+        let stable = output.dropFirst(256)
+        var real = 0.0
+        var imag = 0.0
+        for (index, sample) in stable.enumerated() {
+            let phase = 2.0 * Double.pi * 2_000.0 * Double(index) / outputRate
+            real += Double(sample) * cos(phase)
+            imag += Double(sample) * sin(phase)
+        }
+        let amplitude = 2.0 * sqrt(real * real + imag * imag) / Double(stable.count)
+        XCTAssertLessThan(amplitude, 0.08, "抗混叠低通应显著压住折叠到 2 kHz 的高频能量")
     }
 
     func testKeyProfileMatchesSyntheticCMajorChroma() {
@@ -58,6 +88,11 @@ final class CoreLogicTests: XCTestCase {
         XCTAssertEqual(match.key.mode, .major)
         // 置信度即皮尔逊相关系数，干净色度应显著大于 0.7
         XCTAssertGreaterThan(match.confidence, 0.7)
+    }
+
+    func testKeyProfileTiesUseDeterministicKeyOrder() {
+        let match = KeyProfileMatcher.bestKey(chroma: [Double](repeating: 1, count: 12))
+        XCTAssertEqual(match?.key.id, KeySignature.all.map(\.id).min())
     }
 
     func testBandPassChromaIgnoresOutOfBandEnergy() {
@@ -82,12 +117,11 @@ final class CoreLogicTests: XCTestCase {
 
     // MARK: 歌曲标识归一化
 
-    func testNormalizerStripsNoiseSuffixes() {
+    func testNormalizerStripsQualityNoiseSuffixes() {
         let variants = [
             ("晴天 (伴奏)", "周杰伦"),
-            ("晴天【Live】", "周杰伦"),
-            ("晴天 - Remix", "周杰伦"),
             ("晴天（高音质）", "周杰伦"),
+            ("晴天 (HQ) (FLAC)", "周杰伦"),
             ("晴天", "周杰伦")
         ]
         let keys = Set(variants.map { SongIdentityNormalizer.key(title: $0.0, artist: $0.1) })
@@ -136,7 +170,7 @@ final class CoreLogicTests: XCTestCase {
 
     /// 加上 rawArtist 前后，主键必须一模一样（防回归）。
     func testRawFieldsDoNotAffectStorageKey() {
-        let withRaw = SongIdentity(rawTitle: "晴天 (Live)", rawArtist: "周杰伦")
+        let withRaw = SongIdentity(rawTitle: "晴天 (HQ)", rawArtist: "周杰伦")
         let withoutRaw = SongIdentity(title: "晴天", artist: "周杰伦")
         XCTAssertEqual(withRaw.storageKey, withoutRaw.storageKey)
         XCTAssertEqual(withRaw.alternateStorageKey, withoutRaw.alternateStorageKey)

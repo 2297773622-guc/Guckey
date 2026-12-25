@@ -5,6 +5,7 @@ project(GuckeyVoxMinus VERSION 1.1.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "" FORCE)
+set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "" FORCE)
 
 # JUCE：本地放一份 `VoxMinus/JUCE/` 就直接用（离线、配置快）；
 # 没有就按官方 tag 拉一份到构建目录。JUCE 采用 GPLv3 / 商业双许可，

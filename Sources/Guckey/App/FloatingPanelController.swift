@@ -18,6 +18,9 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
         self.panel = FloatingPanel(width: FloatingMetrics.width, height: FloatingMetrics.compactHeight)
         self.currentHeight = FloatingMetrics.compactHeight
         super.init()
+        panel.onHide = { [weak self] in
+            self?.appState.isFloatingVisible = false
+        }
 
         let root = FloatingView { [weak self] expanded in
             self?.resize(expanded: expanded)
@@ -71,18 +74,18 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
         frame.origin.y = top - target
         frame.size.height = target
         currentHeight = target
-        panel.setFrame(frame, display: true, animate: false)
+        panel.setFrame(Self.clampedFrame(frame, to: NSScreen.screens), display: true, animate: false)
     }
 
     // MARK: 位置持久化
 
     private func restoreOrSetDefaultFrame() {
         if let saved = SettingsStore.shared.floatingFrame,
-           NSScreen.screens.contains(where: { $0.visibleFrame.intersects(saved) }) {
+            NSScreen.screens.contains(where: { $0.visibleFrame.intersects(saved) }) {
             var frame = saved
             frame.size.width = width
             frame.size.height = currentHeight
-            panel.setFrame(frame, display: false)
+            panel.setFrame(Self.clampedFrame(frame, to: NSScreen.screens), display: false)
             return
         }
         guard let screen = NSScreen.main else { return }
@@ -90,6 +93,25 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
         let origin = NSPoint(x: visible.maxX - width - 24,
                              y: visible.maxY - currentHeight - 24)
         panel.setFrameOrigin(origin)
+    }
+
+    /// 把面板完整限制在屏幕可见区域内；跨屏/分辨率变化后也不会只剩一条边在屏幕内。
+    static func clampedFrame(_ frame: NSRect, to screens: [NSScreen]) -> NSRect {
+        clampedFrame(frame, visibleFrames: screens.map(\.visibleFrame))
+    }
+
+    static func clampedFrame(_ frame: NSRect, visibleFrames: [NSRect]) -> NSRect {
+        guard !visibleFrames.isEmpty else { return frame }
+        let visible = visibleFrames.max { lhs, rhs in
+            lhs.intersection(frame).width * lhs.intersection(frame).height
+                < rhs.intersection(frame).width * rhs.intersection(frame).height
+        } ?? visibleFrames[0]
+        var result = frame
+        result.size.width = min(max(result.width, 1), visible.width)
+        result.size.height = min(max(result.height, 1), visible.height)
+        result.origin.x = min(max(result.minX, visible.minX), visible.maxX - result.width)
+        result.origin.y = min(max(result.minY, visible.minY), visible.maxY - result.height)
+        return result
     }
 
     func windowDidMove(_ notification: Notification) { schedulePersist() }

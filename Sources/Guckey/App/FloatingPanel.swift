@@ -6,6 +6,9 @@ import AppKit
 /// 只承载 SwiftUI 视图（NSHostingView），不含任何检测 / MIDI 业务逻辑。
 final class FloatingPanel: NSPanel {
 
+    /// Esc / Cmd-W 等入口隐藏面板时通知状态源，避免可见性状态与真实窗口不同步。
+    var onHide: (() -> Void)?
+
     override var canBecomeKey: Bool { true }     // 允许 Menu / 输入框获得键盘焦点
     override var canBecomeMain: Bool { false }   // 不抢主窗口身份
 
@@ -38,15 +41,20 @@ final class FloatingPanel: NSPanel {
     }
 
     override func cancelOperation(_ sender: Any?) {
-        orderOut(nil)   // Esc 收起悬浮窗
+        hideAndNotify()
     }
 
     override func keyDown(with event: NSEvent) {
         if event.modifierFlags.contains(.command),
            event.charactersIgnoringModifiers?.lowercased() == "w" {
-            orderOut(nil)
+            hideAndNotify()
             return
         }
         super.keyDown(with: event)
+    }
+
+    private func hideAndNotify() {
+        orderOut(nil)
+        onHide?()
     }
 }

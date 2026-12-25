@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <limits>
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
@@ -53,7 +54,7 @@ public:
     // 一次性交互，100 ms 的响应完全够用；音频线程只读一个 atomic，不做任何 IO。
     static juce::File switchFile();
     bool isSwitchOn() const;
-    /// 文件是否存在 —— 编辑器用它区分「Guckey 没在跑」和「Guckey 把它关了」。
+    /// 文件是否存在且仍新鲜 —— 编辑器用它区分「Guckey 没在跑」和「Guckey 把它关了」。
     bool hasSwitchFile() const;
 
 private:
@@ -73,16 +74,23 @@ private:
         void run() override
         {
             const auto file = VoxMinusProcessor::switchFile();
+            // AppState 会定期刷新 mtime；超过 15 秒没有更新即视为 Guckey 已退出/崩溃。
+            constexpr double staleAfterSeconds = 15.0;
             while (!threadShouldExit())
             {
-                bool exists = file.existsAsFile();
+                const bool exists = file.existsAsFile();
+                const double ageSeconds = exists
+                    ? juce::Time::getCurrentTime().toMilliseconds() / 1000.0
+                        - file.getLastModificationTime().toMilliseconds() / 1000.0
+                    : std::numeric_limits<double>::infinity();
+                const bool fresh = exists && ageSeconds <= staleAfterSeconds;
                 bool next = true;
-                if (exists)
+                if (fresh)
                 {
                     const auto text = file.loadFileAsString().trim().toLowerCase();
                     next = !(text == "0" || text == "off" || text == "false");
                 }
-                found.store(exists, std::memory_order_relaxed);
+                found.store(fresh, std::memory_order_relaxed);
                 on.store(next, std::memory_order_relaxed);
                 wait(100);
             }

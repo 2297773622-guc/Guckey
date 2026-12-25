@@ -97,7 +97,7 @@ void VoxMinusEditor::paint(juce::Graphics& g)
     g.setFont(juce::FontOptions(10.5f));
     juce::String status;
     if (!cachedSwitchPresent)
-        status = gvm::zh("Guckey 未在运行 · 当前常开");
+        status = gvm::zh("Guckey 未在运行或心跳超时 · 当前常开");
     else if (cachedSwitchOn)
         status = gvm::zh("Guckey 联动：已开启");
     else

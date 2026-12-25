@@ -44,8 +44,10 @@ chmod +x "$OUT/mediaremote-adapter.pl" "$OUT/MediaRemoteAdapterTestClient"
 codesign --force --sign - "$OUT/MediaRemoteAdapterTestClient" >/dev/null 2>&1 || true
 codesign --force --sign - "$OUT/MediaRemoteAdapter.framework" >/dev/null 2>&1 || true
 
-lipo -info "$OUT/MediaRemoteAdapter.framework/MediaRemoteAdapter"
-lipo -info "$OUT/MediaRemoteAdapterTestClient"
+lipo "$OUT/MediaRemoteAdapter.framework/MediaRemoteAdapter" -verify_arch arm64 x86_64
+lipo "$OUT/MediaRemoteAdapterTestClient" -verify_arch arm64 x86_64
+codesign --verify --deep --strict "$OUT/MediaRemoteAdapter.framework"
+codesign --verify --deep --strict "$OUT/MediaRemoteAdapterTestClient"
 
 echo "==> 4/4 汇总"
 du -sh "$OUT"

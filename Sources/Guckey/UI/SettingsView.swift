@@ -81,7 +81,7 @@ struct SettingsView: View {
                                 .textFieldStyle(.roundedBorder)
                             Button("应用并重建") { appState.updateVirtualSourceName(sourceNameDraft) }
                         }
-                        Text("在 Studio One「选项 → 外部设备 → 添加新建键盘」里把「接收自」选为「\(appState.mapping.virtualSourceName)」、通道勾 1，再把这套 CC 学到宏控制旋钮上。")
+                        Text(midiChannelInstructions)
                             .font(.caption).foregroundColor(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                         Button("立即重申基调与强度") {
@@ -95,5 +95,15 @@ struct SettingsView: View {
             .padding(.horizontal, 4)
         }
         .onAppear { sourceNameDraft = appState.mapping.virtualSourceName }
+    }
+
+    private var midiChannelInstructions: String {
+        let macroChannel = appState.mapping.macro.channel
+        let intensityChannel = appState.mapping.intensity.channel
+        let source = appState.mapping.virtualSourceName
+        if macroChannel == intensityChannel {
+            return "在 Studio One「选项 → 外部设备 → 添加新建键盘」里把「接收自」选为「\(source)」、通道勾 \(macroChannel)，再把这套 CC 学到宏控制旋钮上。"
+        }
+        return "在 Studio One「选项 → 外部设备 → 添加新建键盘」里把「接收自」选为「\(source)」；Root/Scale 使用通道 \(macroChannel)，强度使用通道 \(intensityChannel)。通道不同时需要分别配置外部设备。"
     }
 }

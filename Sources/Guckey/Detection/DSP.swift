@@ -8,53 +8,164 @@ import Accelerate
 /// ② 给对应 pitch class 加权，提高短时间窗内调性收敛速度。
 enum YINPitchEstimator {
 
+    struct Estimate {
+        let frequency: Double
+        /// 0...1，越高表示周期越清晰；用于决定是否给色度加权。
+        let clarity: Double
+    }
+
     static func estimate(_ samples: [Float], sampleRate: Double, threshold: Float = 0.15) -> Double? {
-        let half = samples.count / 2
-        guard half > 64 else { return nil }
+        Workspace().estimate(samples, sampleRate: sampleRate, threshold: threshold)?.frequency
+    }
 
-        var cmnd = [Float](repeating: 1, count: half)
-        var running: Float = 0
+    static func estimateWithClarity(_ samples: [Float],
+                                    sampleRate: Double,
+                                    threshold: Float = 0.15) -> Estimate? {
+        Workspace().estimate(samples, sampleRate: sampleRate, threshold: threshold)
+    }
 
-        for tau in 1..<half {
-            var sum: Float = 0
-            for i in 0..<half {
-                let d = samples[i] - samples[i + tau]
-                sum += d * d
+    /// 复用 CMND 缓冲，避免每帧重新分配。
+    final class Workspace {
+        private var cmnd: [Float] = []
+
+        func estimate(_ samples: [Float], sampleRate: Double, threshold: Float = 0.15) -> Estimate? {
+            let half = samples.count / 2
+            guard half > 64 else { return nil }
+
+            if cmnd.count != half {
+                cmnd = [Float](repeating: 1, count: half)
+            } else {
+                for index in cmnd.indices { cmnd[index] = 1 }
             }
-            running += sum
-            cmnd[tau] = running > 1e-9 ? sum * Float(tau) / running : 1
-        }
+            var running: Float = 0
 
-        let minTau = max(2, Int(sampleRate / 1100.0))
-        let maxTau = min(half - 1, Int(sampleRate / 60.0))
-        guard minTau < maxTau else { return nil }
-
-        var bestTau = -1
-        for tau in minTau..<maxTau where cmnd[tau] < threshold {
-            var t = tau
-            while t + 1 < maxTau && cmnd[t + 1] < cmnd[t] { t += 1 }
-            bestTau = t
-            break
-        }
-
-        if bestTau < 0 {
-            // 没过阈值就取全局最小（清唱 / 混音里常见）
-            var best: Float = .greatestFiniteMagnitude
-            for tau in minTau..<maxTau where cmnd[tau] < best {
-                best = cmnd[tau]
-                bestTau = tau
+            for tau in 1..<half {
+                var sum: Float = 0
+                for i in 0..<half {
+                    let d = samples[i] - samples[i + tau]
+                    sum += d * d
+                }
+                running += sum
+                cmnd[tau] = running > 1e-9 ? sum * Float(tau) / running : 1
             }
-            guard best < 0.35 else { return nil }  // 无明确音高
+
+            let minTau = max(2, Int(sampleRate / 1100.0))
+            let maxTau = min(half - 1, Int(sampleRate / 60.0))
+            guard minTau < maxTau else { return nil }
+
+            var bestTau = -1
+            for tau in minTau..<maxTau where cmnd[tau] < threshold {
+                var t = tau
+                while t + 1 < maxTau && cmnd[t + 1] < cmnd[t] { t += 1 }
+                bestTau = t
+                break
+            }
+
+            if bestTau < 0 {
+                // 没过阈值时取全局最小（清唱 / 混音里常见）
+                var best: Float = .greatestFiniteMagnitude
+                for tau in minTau..<maxTau where cmnd[tau] < best {
+                    best = cmnd[tau]
+                    bestTau = tau
+                }
+                guard best < 0.35 else { return nil }  // 无明确音高
+            }
+
+            let y0 = cmnd[max(1, bestTau - 1)]
+            let y1 = cmnd[bestTau]
+            let y2 = cmnd[min(half - 1, bestTau + 1)]
+            let denom = y0 - 2 * y1 + y2
+            let shift = denom != 0 ? 0.5 * (y0 - y2) / denom : 0
+            let refined = Double(bestTau) + Double(min(max(shift, -0.5), 0.5))
+            guard refined > 0 else { return nil }
+            let clarity = min(1, max(0, 1 - Double(cmnd[bestTau])))
+            return Estimate(frequency: sampleRate / refined, clarity: clarity)
+        }
+    }
+}
+
+// MARK: - 抗混叠抽稀
+
+/// 在按 factor 抽稀前做四阶 Butterworth 低通。
+/// KeyDetectionEngine 只分析 60–1200 Hz 的基频，目标是让 6 kHz 以上的能量不要折叠进该范围。
+struct AntiAliasDecimator {
+    private var lowPass1 = Biquad()
+    private var lowPass2 = Biquad()
+    private var configuredRate: Double?
+    private var configuredFactor = 0
+
+    mutating func reset() {
+        lowPass1.reset()
+        lowPass2.reset()
+    }
+
+    @discardableResult
+    mutating func decimate(_ samples: [Float],
+                           from sampleRate: Double,
+                           factor: Int,
+                           into output: inout [Float]) -> Double {
+        output.removeAll(keepingCapacity: true)
+        guard factor > 1, !samples.isEmpty, sampleRate > 0 else { return sampleRate }
+
+        if configuredRate != sampleRate || configuredFactor != factor {
+            configure(sampleRate: sampleRate, factor: factor)
         }
 
-        let y0 = cmnd[max(1, bestTau - 1)]
-        let y1 = cmnd[bestTau]
-        let y2 = cmnd[min(half - 1, bestTau + 1)]
-        let denom = y0 - 2 * y1 + y2
-        let shift = denom != 0 ? 0.5 * (y0 - y2) / denom : 0
-        let refined = Double(bestTau) + Double(min(max(shift, -0.5), 0.5))
-        guard refined > 0 else { return nil }
-        return sampleRate / refined
+        let count = (samples.count + factor - 1) / factor
+        if output.capacity < count {
+            output.reserveCapacity(count)
+        }
+        for index in samples.indices {
+            let filtered = lowPass2.process(lowPass1.process(samples[index]))
+            if index % factor == 0 { output.append(filtered) }
+        }
+        return sampleRate / Double(factor)
+    }
+
+    private mutating func configure(sampleRate: Double, factor: Int) {
+        let targetRate = sampleRate / Double(factor)
+        let cutoff = min(5_000, targetRate * 0.4)
+        lowPass1 = Biquad.lowPass(sampleRate: sampleRate, frequency: cutoff, q: 0.541196100146197)
+        lowPass2 = Biquad.lowPass(sampleRate: sampleRate, frequency: cutoff, q: 1.306562964876377)
+        configuredRate = sampleRate
+        configuredFactor = factor
+    }
+
+    private struct Biquad {
+        private var b0: Double = 1
+        private var b1: Double = 0
+        private var b2: Double = 0
+        private var a1: Double = 0
+        private var a2: Double = 0
+        private var z1: Double = 0
+        private var z2: Double = 0
+
+        mutating func reset() {
+            z1 = 0
+            z2 = 0
+        }
+
+        mutating func process(_ input: Float) -> Float {
+            let x = Double(input)
+            let y = b0 * x + z1
+            z1 = b1 * x - a1 * y + z2
+            z2 = b2 * x - a2 * y
+            return Float(y)
+        }
+
+        static func lowPass(sampleRate: Double, frequency: Double, q: Double) -> Biquad {
+            let w0 = 2.0 * Double.pi * frequency / sampleRate
+            let cosw = cos(w0)
+            let alpha = sin(w0) / (2.0 * q)
+            let a0 = 1.0 + alpha
+            var filter = Biquad()
+            filter.b0 = (1.0 - cosw) / 2.0 / a0
+            filter.b1 = (1.0 - cosw) / a0
+            filter.b2 = filter.b0
+            filter.a1 = -2.0 * cosw / a0
+            filter.a2 = (1.0 - alpha) / a0
+            return filter
+        }
     }
 }
 
@@ -167,6 +278,17 @@ enum KeyProfileMatcher {
 
     private static let major = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88]
     private static let minor = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17]
+    private static let profiles: [(key: KeySignature, values: [Double])] = {
+        var result: [(KeySignature, [Double])] = []
+        for root in 0..<12 {
+            for mode in KeyMode.allCases {
+                let source = mode == .major ? major : minor
+                result.append((KeySignature(root: PitchClass(rawValue: root)!, mode: mode),
+                               rotate(source, by: root)))
+            }
+        }
+        return result
+    }()
 
     struct Match {
         let key: KeySignature
@@ -179,23 +301,22 @@ enum KeyProfileMatcher {
     }
 
     static func bestKey(chroma: [Double]) -> Match? {
-        var scored: [(KeySignature, Double)] = []
-        for root in 0..<12 {
-            for mode in KeyMode.allCases {
-                let profile = mode == .major ? major : minor
-                let rotated = rotate(profile, by: root)
-                let score = pearson(chroma, rotated)
-                scored.append((KeySignature(root: PitchClass(rawValue: root)!, mode: mode), score))
-            }
+        var scored: [(key: KeySignature, score: Double)] = []
+        scored.reserveCapacity(profiles.count)
+        for profile in profiles {
+            scored.append((profile.key, pearson(chroma, profile.values)))
         }
-        scored.sort { $0.1 > $1.1 }
+        scored.sort { lhs, rhs in
+            if lhs.score == rhs.score { return lhs.key.id < rhs.key.id }
+            return lhs.score > rhs.score
+        }
         guard let best = scored.first else { return nil }
-        let runnerUp = scored.count > 1 ? scored[1].1 : best.1
-        let margin = max(0, best.1 - runnerUp)
+        let runnerUp = scored.count > 1 ? scored[1].score : best.score
+        let margin = max(0, best.score - runnerUp)
         // 置信度直接用皮尔逊相关系数本身：稳定化模块的「< 0.7 丢弃」判断的正是这个量，
         // 不要在这里做二次包装，否则阈值语义会被扭曲。
-        let confidence = min(1.0, max(0.0, best.1))
-        return Match(key: best.0, score: best.1, runnerUp: runnerUp,
+        let confidence = min(1.0, max(0.0, best.score))
+        return Match(key: best.key, score: best.score, runnerUp: runnerUp,
                      margin: margin, confidence: confidence)
     }
 

@@ -344,17 +344,48 @@ struct KeyResult: Codable {
     var source: KeySource
     /// 三级决策的文字说明（命中方式 / 匹配距离 / 稳定化统计）。
     var detail: String?
+    /// 最佳调与次优调的相关性差异；用于拒绝相对大小调等歧义结果。
+    var margin: Double?
+    /// 音频分析时的单调时钟时间，避免主线程拥堵扭曲稳定化窗口。
+    var monotonicTimestamp: TimeInterval
+    /// AI 自动缓存可以绕过实时分析的切歌静默期。
+    var isAICache: Bool = false
 
     init(key: KeySignature,
          confidence: Double,
          timestamp: Date = Date(),
          source: KeySource,
-         detail: String? = nil) {
+         detail: String? = nil,
+         margin: Double? = nil,
+         monotonicTimestamp: TimeInterval = ProcessInfo.processInfo.systemUptime,
+         isAICache: Bool = false) {
         self.key = key
         self.confidence = confidence
         self.timestamp = timestamp
         self.source = source
         self.detail = detail
+        self.margin = margin
+        self.monotonicTimestamp = monotonicTimestamp
+        self.isAICache = isAICache
+    }
+}
+
+extension KeyResult {
+    enum CodingKeys: String, CodingKey {
+        case key, confidence, timestamp, source, detail, margin, monotonicTimestamp, isAICache
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        key = try c.decode(KeySignature.self, forKey: .key)
+        confidence = try c.decode(Double.self, forKey: .confidence)
+        timestamp = try c.decode(Date.self, forKey: .timestamp)
+        source = try c.decode(KeySource.self, forKey: .source)
+        detail = try c.decodeIfPresent(String.self, forKey: .detail)
+        margin = try c.decodeIfPresent(Double.self, forKey: .margin)
+        monotonicTimestamp = try c.decodeIfPresent(TimeInterval.self, forKey: .monotonicTimestamp)
+            ?? ProcessInfo.processInfo.systemUptime
+        isAICache = try c.decodeIfPresent(Bool.self, forKey: .isAICache) ?? false
     }
 }
 
@@ -441,8 +472,8 @@ struct SyncState: Equatable {
 /// 连接参数**不写进源码**。仓库里只有 `Resources/CloudConfig.example.json` 占位模板，
 /// 真实凭据放在本地文件里（查找顺序见 `candidateURLs()`），不会进版本库：
 ///
-///   1. App 包内 `Contents/Resources/CloudConfig.json`（打包分发用）
-///   2. `~/Library/Application Support/Guckey/CloudConfig.json`（`swift build` 直接跑用）
+///   1. `~/Library/Application Support/Guckey/CloudConfig.json`（推荐）
+///   2. App 包内 `Contents/Resources/CloudConfig.json`（仅限私有测试包）
 ///
 /// 两个都找不到时全部留空 —— App 照常启动，只是云端库显示「未配置」，
 /// 用户可以在「云端库 → 高级设置」里手动填自己的应用。
@@ -472,12 +503,12 @@ enum BuiltinCloud {
 
     private static func candidateURLs() -> [URL] {
         var urls: [URL] = []
+        if let support = FileManager.default.urls(for: .applicationSupportDirectory,
+                                                   in: .userDomainMask).first {
+            urls.append(support.appendingPathComponent("Guckey/CloudConfig.json"))
+        }
         if let resource = Bundle.main.resourceURL {
             urls.append(resource.appendingPathComponent("CloudConfig.json"))
-        }
-        if let support = FileManager.default.urls(for: .applicationSupportDirectory,
-                                                  in: .userDomainMask).first {
-            urls.append(support.appendingPathComponent("Guckey/CloudConfig.json"))
         }
         return urls
     }
@@ -529,6 +560,21 @@ struct CloudConfig: Codable, Equatable {
     static let blank = CloudConfig(appID: "", appSecret: "", link: "", tableID: "", autoSyncOnLaunch: true)
 }
 
+extension CloudConfig {
+    enum CodingKeys: String, CodingKey {
+        case appID, appSecret, link, tableID, autoSyncOnLaunch
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        appID = try c.decodeIfPresent(String.self, forKey: .appID) ?? BuiltinCloud.appID
+        appSecret = try c.decodeIfPresent(String.self, forKey: .appSecret) ?? BuiltinCloud.appSecret
+        link = try c.decodeIfPresent(String.self, forKey: .link) ?? BuiltinCloud.link
+        tableID = try c.decodeIfPresent(String.self, forKey: .tableID) ?? BuiltinCloud.tableID
+        autoSyncOnLaunch = try c.decodeIfPresent(Bool.self, forKey: .autoSyncOnLaunch) ?? true
+    }
+}
+
 // MARK: - AI 稳定化参数
 
 /// 第三级（AI）专用的稳定化配置，全部可在「稳定化」页调整。
@@ -550,8 +596,35 @@ struct StabilizerConfig: Codable, Equatable {
     /// 分析频段（带通），聚焦和弦与贝斯。
     var bandLowHz: Double = 60
     var bandHighHz: Double = 500
+    /// 首次锁定至少需要的真实音频证据时长，避免短 burst 抢锁。
+    var minEvidenceSeconds: Double = 2.0
+    /// 最佳调与次优调的最小相关性差异；低于此值视为歧义。
+    var minMargin: Double = 0.10
 
     static let `default` = StabilizerConfig()
+}
+
+extension StabilizerConfig {
+    enum CodingKeys: String, CodingKey {
+        case windowSeconds, dominanceRatio, minConfidence, minSamplesForLock
+        case switchHoldSeconds, switchConfidenceMargin, startupSilenceSeconds
+        case bandLowHz, bandHighHz, minEvidenceSeconds, minMargin
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        windowSeconds = try c.decodeIfPresent(Double.self, forKey: .windowSeconds) ?? 10
+        dominanceRatio = try c.decodeIfPresent(Double.self, forKey: .dominanceRatio) ?? 0.6
+        minConfidence = try c.decodeIfPresent(Double.self, forKey: .minConfidence) ?? 0.7
+        minSamplesForLock = try c.decodeIfPresent(Int.self, forKey: .minSamplesForLock) ?? 6
+        switchHoldSeconds = try c.decodeIfPresent(Double.self, forKey: .switchHoldSeconds) ?? 3
+        switchConfidenceMargin = try c.decodeIfPresent(Double.self, forKey: .switchConfidenceMargin) ?? 0.15
+        startupSilenceSeconds = try c.decodeIfPresent(Double.self, forKey: .startupSilenceSeconds) ?? 6
+        bandLowHz = try c.decodeIfPresent(Double.self, forKey: .bandLowHz) ?? 60
+        bandHighHz = try c.decodeIfPresent(Double.self, forKey: .bandHighHz) ?? 500
+        minEvidenceSeconds = try c.decodeIfPresent(Double.self, forKey: .minEvidenceSeconds) ?? 2.0
+        minMargin = try c.decodeIfPresent(Double.self, forKey: .minMargin) ?? 0.10
+    }
 }
 
 // MARK: - MIDI 映射模型
@@ -692,6 +765,21 @@ struct IntensityMapping: Codable, Equatable {
         if invert { swap(&low, &high) }
         let raw = low + (high - low) * p
         return Int(min(max(raw.rounded(), 0), 127))
+    }
+}
+
+extension IntensityMapping {
+    enum CodingKeys: String, CodingKey {
+        case ccNumber, channel, zeroPercentValue, hundredPercentValue, invert
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ccNumber = try c.decodeIfPresent(Int.self, forKey: .ccNumber) ?? 24
+        channel = try c.decodeIfPresent(Int.self, forKey: .channel) ?? 1
+        zeroPercentValue = try c.decodeIfPresent(Int.self, forKey: .zeroPercentValue) ?? 0
+        hundredPercentValue = try c.decodeIfPresent(Int.self, forKey: .hundredPercentValue) ?? 127
+        invert = try c.decodeIfPresent(Bool.self, forKey: .invert) ?? false
     }
 }
 

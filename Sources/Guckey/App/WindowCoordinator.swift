@@ -9,6 +9,10 @@ final class WindowCoordinator {
 
     static let shared = WindowCoordinator()
 
+    enum WindowMetrics {
+        static let mainMinimumSize = NSSize(width: 880, height: 600)
+    }
+
     private var floatingController: FloatingPanelController?
     private var mainWindow: NSWindow?
     private var voxMinusWindow: NSWindow?
@@ -82,14 +86,15 @@ final class WindowCoordinator {
             defer: false
         )
         window.title = "Guckey · 控制台"
-        window.minSize = NSSize(width: 720, height: 520)
+        window.minSize = WindowMetrics.mainMinimumSize
         window.center()
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(
             rootView: MainWindowView()
                 .environmentObject(appState)
                 .preferredColorScheme(.dark)
-                .frame(minWidth: 720, minHeight: 520)
+                .frame(minWidth: WindowMetrics.mainMinimumSize.width,
+                       minHeight: WindowMetrics.mainMinimumSize.height)
         )
         mainWindow = window
     }

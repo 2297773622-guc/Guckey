@@ -32,14 +32,14 @@ struct MacroControlView: View {
                 .font(.caption).foregroundColor(.secondary)
 
             HStack(alignment: .firstTextBaseline, spacing: 14) {
-                Text(appState.currentKey.displayName)
+                Text(appState.hasCurrentResult ? appState.currentKey.displayName : "—")
                     .font(.system(size: 34, weight: .bold, design: .rounded))
                 Spacer()
                 HStack(spacing: 6) {
-                    Circle().fill(appState.status == .midiError ? .red : .green)
+                    Circle().fill(statusColor)
                         .frame(width: 8, height: 8)
                     Text(appState.status.label).font(.caption)
-                    Text("置信度 \(Int(appState.confidence * 100))%")
+                    Text(appState.hasCurrentResult ? "置信度 \(Int(appState.confidence * 100))%" : "置信度 —")
                         .font(.caption.monospacedDigit())
                         .foregroundColor(.secondary)
                 }
@@ -53,15 +53,15 @@ struct MacroControlView: View {
         GroupBox(label: Label("正在发送", systemImage: "dial.min")) {
             HStack(spacing: 12) {
                 valueTile(title: "Root",
-                          value: appState.rootCCValue,
-                          detail: "\(rootCCList) · \(appState.currentKey.root.symbol)")
+                          value: appState.hasCurrentResult ? "\(appState.rootCCValue)" : "—",
+                          detail: appState.hasCurrentResult ? "\(rootCCList) · \(appState.currentKey.root.symbol)" : "\(rootCCList) · 等待结果")
                 if appState.mapping.macro.sendScale {
                     valueTile(title: "Scale",
-                              value: appState.scaleCCValue,
-                              detail: "\(scaleCCList) · \(appState.currentKey.mode.chinese)")
+                              value: appState.hasCurrentResult ? "\(appState.scaleCCValue)" : "—",
+                              detail: appState.hasCurrentResult ? "\(scaleCCList) · \(appState.currentKey.mode.chinese)" : "\(scaleCCList) · 等待结果")
                 }
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("通道").font(.caption2).foregroundColor(.secondary)
+                    Text("Root/Scale 通道").font(.caption2).foregroundColor(.secondary)
                     Text("\(appState.mapping.macro.channel)")
                         .font(.system(size: 13, weight: .medium, design: .monospaced))
                     Text(appState.mapping.enabledTrackCount > 1
@@ -76,6 +76,8 @@ struct MacroControlView: View {
                 }
                 Spacer()
                 VStack(alignment: .trailing, spacing: 2) {
+                    Text("强度通道 \(appState.mapping.intensity.channel)")
+                        .font(.caption2).foregroundColor(.secondary)
                     Text("强度 \(intensityCCList)")
                         .font(.caption2).foregroundColor(.secondary)
                         .multilineTextAlignment(.trailing)
@@ -91,10 +93,10 @@ struct MacroControlView: View {
         }
     }
 
-    private func valueTile(title: String, value: Int, detail: String) -> some View {
+    private func valueTile(title: String, value: String, detail: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title).font(.caption2).foregroundColor(.secondary)
-            Text("\(value)")
+                Text(value)
                 .font(.system(size: 28, weight: .bold, design: .monospaced))
                 .foregroundColor(.cyan)
             Text(detail).font(.caption2).foregroundColor(.secondary)
@@ -133,7 +135,7 @@ struct MacroControlView: View {
             VStack(alignment: .leading, spacing: 6) {
                 step(1, "插件挂好后，打开插件顶部的「宏控制」（Macro Control）面板。")
                 step(2, "选中 Knob 1 → 上面板「添加目标」→ 参数树里选插件的 Key；Knob 2 → 添加目标 → Scale。")
-                step(3, "选项 → 外部设备 → 添加「新建键盘」，接收自 = \(appState.mapping.virtualSourceName)，MIDI 通道只勾 1。")
+                step(3, channelInstructions)
                 step(4, "右键 Knob 1 → Control Link / MIDI 学习，然后点下面「扫动 Root 旋钮」，让宿主学到这条 CC；Knob 2 同理学「扫动 Scale 旋钮」。")
                 if appState.mapping.enabledTrackCount > 1 {
                     step(5, "多轨（当前 \(appState.mapping.enabledTrackCount) 条轨道）：每条轨道各建一套宏旋钮，分别学习自己那一组 CC —— \(trackCCSummary)。在「宏控制」页底部的「扫动目标」里选轨道，再点扫动按钮逐条 Learn。")
@@ -382,7 +384,7 @@ struct MacroControlView: View {
         GroupBox(label: Label("最近发送", systemImage: "list.bullet.rectangle")) {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 3) {
-                    ForEach(appState.midiLog.prefix(10), id: \.self) { line in
+                    ForEach(Array(appState.midiLog.prefix(10).enumerated()), id: \.offset) { _, line in
                         Text(line)
                             .font(.system(size: 10, design: .monospaced))
                             .foregroundColor(line.contains("⚠️") ? .orange : .secondary)
@@ -392,6 +394,24 @@ struct MacroControlView: View {
                 .padding(6)
             }
             .frame(height: 110)
+        }
+    }
+
+    private var channelInstructions: String {
+        let macroChannel = appState.mapping.macro.channel
+        let intensityChannel = appState.mapping.intensity.channel
+        if macroChannel == intensityChannel {
+            return "选项 → 外部设备 → 添加「新建键盘」，接收自 = \(appState.mapping.virtualSourceName)，MIDI 通道勾 \(macroChannel)。"
+        }
+        return "选项 → 外部设备 → 添加「新建键盘」，接收自 = \(appState.mapping.virtualSourceName)；Root/Scale 勾通道 \(macroChannel)，强度单独使用通道 \(intensityChannel)（通道不同时需再建一个外部设备）。"
+    }
+
+    private var statusColor: Color {
+        switch appState.status {
+        case .detecting: return .yellow
+        case .synced: return .green
+        case .midiError: return .red
+        case .paused: return .gray
         }
     }
 }

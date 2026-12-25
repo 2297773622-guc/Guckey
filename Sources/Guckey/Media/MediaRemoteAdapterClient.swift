@@ -97,15 +97,38 @@ final class MediaRemoteAdapterClient {
     /// 主线程回调：状态变化。
     var onStatusChange: ((Status) -> Void)?
 
-    private(set) var status: Status = .idle {
-        didSet {
-            guard status != oldValue else { return }
-            let snapshot = status
-            DispatchQueue.main.async { [weak self] in self?.onStatusChange?(snapshot) }
+    /// status / lastEventAt / generation 可能被主线程读取、后台队列写入，
+    /// 因此用独立锁保护；进程与管道状态仍只属于 queue。
+    private let stateLock = NSLock()
+    private var _status: Status = .idle
+    private var _lastEventAt: Date?
+    private var _generation: UInt64 = 0
+    private var _stopped = true
+
+    var status: Status {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return _status
+    }
+
+    var lastEventAt: Date? {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return _lastEventAt
+    }
+
+    var currentGeneration: UInt64 {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return _generation
+    }
+
+    var hasActiveChildren: Bool {
+        syncValueOnQueue {
+            [process, selfTestProcess, probeProcess].contains { $0?.isRunning == true }
         }
     }
 
-    private(set) var lastEventAt: Date?
+    var isProbeInFlight: Bool {
+        syncValueOnQueue { probeInFlight }
+    }
 
     var isStreaming: Bool {
         if case .streaming = status { return true }
@@ -137,7 +160,9 @@ final class MediaRemoteAdapterClient {
     private var restartAttempts = 0
     private var restartWork: DispatchWorkItem?
     private var lastStartAt: Date?
-    private var stopped = true
+    private var selfTestProcess: Process?
+    private var probeProcess: Process?
+    private var probeInFlight = false
 
     /// 退避重启上限：60 s 内连续失败 4 次就不再拉起，交给上层回退。
     private let maxRestartAttempts = 4
@@ -154,6 +179,48 @@ final class MediaRemoteAdapterClient {
         } else {
             queue.sync(execute: work)
         }
+    }
+
+    private func syncValueOnQueue<T>(_ work: () -> T) -> T {
+        if DispatchQueue.getSpecific(key: queueKey) != nil { return work() }
+        var value: T!
+        queue.sync { value = work() }
+        return value
+    }
+
+    private func isStopped() -> Bool {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return _stopped
+    }
+
+    private func setStatus(_ newValue: Status, generation: UInt64? = nil) {
+        stateLock.lock()
+        let changed = _status != newValue
+        _status = newValue
+        let gen = generation ?? _generation
+        stateLock.unlock()
+        guard changed else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.currentGeneration == gen else { return }
+            self.onStatusChange?(newValue)
+        }
+    }
+
+    private func setLastEventAt(_ value: Date?, generation: UInt64) {
+        stateLock.lock()
+        guard _generation == generation else { stateLock.unlock(); return }
+        _lastEventAt = value
+        stateLock.unlock()
+    }
+
+    private func terminate(_ process: Process?, timeout: TimeInterval) {
+        guard let process else { return }
+        guard process.isRunning else { return }
+        let pid = process.processIdentifier
+        process.terminate()
+        let deadline = Date().addingTimeInterval(timeout)
+        while process.isRunning && Date() < deadline { usleep(20_000) }
+        if process.isRunning { kill(pid, SIGKILL) }
     }
 
     deinit {
@@ -233,23 +300,23 @@ final class MediaRemoteAdapterClient {
     func start() {
         queue.async { [weak self] in
             guard let self else { return }
-            guard self.status != .streaming else { return }
-            self.stopped = false
+            guard self.prepareStart() else { return }
             self.restartAttempts = 0
             Self.sweepOrphans()
             guard let layout = self.layout else {
-                self.status = .failed("未找到适配器")
+                self.setStatus(.failed("未找到适配器"), generation: self.currentGeneration)
                 return
             }
-            self.status = .checking
-            self.runSelfTest(layout) { ok, reason in
+            let generation = self.currentGeneration
+            self.setStatus(.checking, generation: generation)
+            self.runSelfTest(layout, generation: generation) { ok, reason in
                 self.queue.async {
-                    guard !self.stopped else { return }
+                    guard !self.isStopped(), self.currentGeneration == generation else { return }
                     if ok {
                         self.log("adapter 自检通过，开始监听系统媒体")
-                        self.launchStream(layout)
+                        self.launchStream(layout, generation: generation)
                     } else {
-                        self.status = .failed(reason)
+                        self.setStatus(.failed(reason), generation: generation)
                         self.log("adapter 自检失败：\(reason)")
                     }
                 }
@@ -257,54 +324,85 @@ final class MediaRemoteAdapterClient {
         }
     }
 
+    /// 只在 queue 上调用。并发 start 直接忽略；stop 后的新 start 会拿新 generation。
+    private func prepareStart() -> Bool {
+        stateLock.lock()
+        guard _status != .checking, _status != .streaming else {
+            stateLock.unlock()
+            return false
+        }
+        _generation += 1
+        _stopped = false
+        stateLock.unlock()
+        restartWork?.cancel()
+        restartWork = nil
+        teardownAllChildren()
+        return true
+    }
+
     func stop() {
         syncOnQueue {
-            stopped = true
+            stateLock.lock()
+            _generation += 1
+            _stopped = true
+            let generation = _generation
+            stateLock.unlock()
+            self.restartAttempts = 0
             restartWork?.cancel()
             restartWork = nil
-            teardownProcess()
-            status = .idle
+            teardownAllChildren()
+            setStatus(.idle, generation: generation)
         }
     }
 
     /// 退出时的同步收尾：只关心「子进程一定死」，状态更新无所谓。
     /// 主线程调用，最多阻塞 ~0.8 s（正常情况 perl 收到 SIGTERM 后立刻退）。
     private func hardKill() {
-        guard let process else { return }
-        let pid = process.processIdentifier
-        if process.isRunning {
-            process.terminate()             // SIGTERM
-            let deadline = Date().addingTimeInterval(0.8)
-            while process.isRunning && Date() < deadline {
-                usleep(20_000)
-            }
-            if process.isRunning { kill(pid, SIGKILL) }
-        }
-        self.process = nil
+        terminate(process, timeout: 0.8)
+        terminate(selfTestProcess, timeout: 0.3)
+        terminate(probeProcess, timeout: 0.3)
+        process = nil
+        selfTestProcess = nil
+        probeProcess = nil
         pipe?.fileHandleForReading.readabilityHandler = nil
         pipe = nil
     }
 
     private func teardownProcess() {
-        pipe?.fileHandleForReading.readabilityHandler = nil
+        let oldProcess = process
+        let oldPipe = pipe
+        process = nil
         pipe = nil
         lineBuffer.removeAll()
-        guard let process else { return }
-        let pid = process.processIdentifier
-        if process.isRunning {
-            process.terminate()
-            let deadline = Date().addingTimeInterval(0.8)
-            while process.isRunning && Date() < deadline {
-                usleep(20_000)
-            }
-            if process.isRunning { kill(pid, SIGKILL) }
-        }
-        self.process = nil
+        oldPipe?.fileHandleForReading.readabilityHandler = nil
+        terminate(oldProcess, timeout: 0.8)
+    }
+
+    private func teardownAllChildren() {
+        teardownProcess()
+        let oldSelfTest = selfTestProcess
+        let oldProbe = probeProcess
+        selfTestProcess = nil
+        probeProcess = nil
+        probeInFlight = false
+        terminate(oldSelfTest, timeout: 0.3)
+        terminate(oldProbe, timeout: 0.3)
+    }
+
+    private func teardownAuxiliaryProcesses() {
+        let oldSelfTest = selfTestProcess
+        let oldProbe = probeProcess
+        selfTestProcess = nil
+        probeProcess = nil
+        probeInFlight = false
+        terminate(oldSelfTest, timeout: 0.3)
+        terminate(oldProbe, timeout: 0.3)
     }
 
     // MARK: 自检
 
     private func runSelfTest(_ layout: MediaRemoteAdapterResources,
+                             generation: UInt64,
                              completion: @escaping (Bool, String) -> Void) {
         guard let testClient = layout.testClient else {
             // 没带 test client 就跳过自检：stream 起不来时 terminationHandler 还会兜一次。
@@ -324,6 +422,7 @@ final class MediaRemoteAdapterClient {
             completion(false, "无法执行 perl")
             return
         }
+        selfTestProcess = proc
         // 自检是同步阻塞的，放后台队列，最多等 5 s。
         DispatchQueue.global(qos: .utility).async {
             let deadline = Date().addingTimeInterval(5.0)
@@ -332,22 +431,31 @@ final class MediaRemoteAdapterClient {
             }
             if proc.isRunning {
                 kill(proc.processIdentifier, SIGKILL)
-                completion(false, "自检超时")
+                proc.waitUntilExit()
+                self.queue.async {
+                    if self.selfTestProcess === proc { self.selfTestProcess = nil }
+                    guard self.currentGeneration == generation, !self.isStopped() else { return }
+                    completion(false, "自检超时")
+                }
                 return
             }
             proc.waitUntilExit()
-            if proc.terminationStatus == 0 {
-                completion(true, "")
-            } else {
-                completion(false, "权限受限（exit \(proc.terminationStatus)）")
+            let ok = proc.terminationStatus == 0
+            let reason = ok ? "" : "权限受限（exit \(proc.terminationStatus)）"
+            self.queue.async {
+                if self.selfTestProcess === proc { self.selfTestProcess = nil }
+                guard self.currentGeneration == generation, !self.isStopped() else { return }
+                completion(ok, reason)
             }
         }
     }
 
     // MARK: stream
 
-    private func launchStream(_ layout: MediaRemoteAdapterResources) {
+    private func launchStream(_ layout: MediaRemoteAdapterResources, generation: UInt64) {
+        guard currentGeneration == generation, !isStopped() else { return }
         teardownProcess()
+        teardownAuxiliaryProcesses()
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
@@ -369,20 +477,23 @@ final class MediaRemoteAdapterClient {
         proc.terminationHandler = { [weak self] dead in
             guard let self else { return }
             self.queue.async {
-                self.pipe?.fileHandleForReading.readabilityHandler = nil
+                guard self.currentGeneration == generation, self.process === dead else { return }
+                let oldPipe = self.pipe
+                oldPipe?.fileHandleForReading.readabilityHandler = nil
                 self.pipe = nil
                 self.process = nil
-                guard !self.stopped else { return }
+                guard !self.isStopped() else { return }
                 let ranFor = Date().timeIntervalSince(self.lastStartAt ?? Date())
                 self.log("adapter 退出：status=\(dead.terminationStatus)，运行 \(Int(ranFor))s")
-                self.scheduleRestart(layout, ranFor: ranFor)
+                self.setStatus(.checking, generation: generation)
+                self.scheduleRestart(layout, generation: generation, ranFor: ranFor)
             }
         }
 
         do {
             try proc.run()
         } catch {
-            status = .failed("perl 启动失败")
+            setStatus(.failed("perl 启动失败"), generation: generation)
             return
         }
 
@@ -390,28 +501,35 @@ final class MediaRemoteAdapterClient {
         self.pipe = pipe
         lineBuffer.removeAll()
         lastStartAt = Date()
-        lastEventAt = nil
-        status = .streaming
+        setLastEventAt(nil, generation: generation)
+        setStatus(.streaming, generation: generation)
 
         pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
             guard let self else { return }
-            self.queue.async { self.ingest(data) }
+            self.queue.async {
+                guard self.currentGeneration == generation, self.process === proc else { return }
+                self.ingest(data, generation: generation)
+            }
         }
     }
 
-    private func scheduleRestart(_ layout: MediaRemoteAdapterResources, ranFor: TimeInterval) {
+    private func scheduleRestart(_ layout: MediaRemoteAdapterResources,
+                                 generation: UInt64,
+                                 ranFor: TimeInterval) {
+        guard currentGeneration == generation, !isStopped() else { return }
         // 跑够 30 s 才死 → 算偶发（播放器切歌、系统睡眠唤醒），退避计数器清零。
         if ranFor > 30 { restartAttempts = 0 }
         restartAttempts += 1
         if restartAttempts > maxRestartAttempts {
-            status = .failed("适配器反复退出")
+            setStatus(.failed("适配器反复退出"), generation: generation)
             return
         }
         let delay = pow(2.0, Double(restartAttempts - 1)) * 1.0     // 1s, 2s, 4s, 8s
         let work = DispatchWorkItem { [weak self] in
-            guard let self, !self.stopped else { return }
-            self.launchStream(layout)
+            guard let self, self.currentGeneration == generation, !self.isStopped() else { return }
+            self.restartWork = nil
+            self.launchStream(layout, generation: generation)
         }
         restartWork = work
         queue.asyncAfter(deadline: .now() + delay, execute: work)
@@ -419,42 +537,83 @@ final class MediaRemoteAdapterClient {
 
     // MARK: 读管道
 
-    private func ingest(_ data: Data) {
+    private func ingest(_ data: Data, generation: UInt64) {
+        guard currentGeneration == generation, !isStopped() else { return }
         guard !data.isEmpty else { return }      // EOF：交给 terminationHandler
         lineBuffer.append(data)
         while let newline = lineBuffer.firstIndex(of: 0x0A) {
             let lineData = lineBuffer[lineBuffer.startIndex..<newline]
             lineBuffer.removeSubrange(lineBuffer.startIndex...newline)
             guard let line = String(data: lineData, encoding: .utf8) else { continue }
-            handle(line: line)
+            handle(line: line, generation: generation)
         }
         // 防御：几十秒都没有换行说明不是 JSON 行流，丢掉缓冲避免无限增长。
         if lineBuffer.count > 1_000_000 { lineBuffer.removeAll() }
     }
 
-    private func handle(line: String) {
+    private func handle(line: String, generation: UInt64) {
         switch Self.decode(streamLine: line) {
         case .ignore:
             return
         case .empty:
-            lastEventAt = Date()
-            DispatchQueue.main.async { [weak self] in self?.onTrack?(nil) }
+            setLastEventAt(Date(), generation: generation)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.currentGeneration == generation else { return }
+                self.onTrack?(nil)
+            }
         case .track(let track):
-            lastEventAt = Date()
-            DispatchQueue.main.async { [weak self] in self?.onTrack?(track) }
+            setLastEventAt(Date(), generation: generation)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.currentGeneration == generation else { return }
+                self.onTrack?(track)
+            }
         }
     }
 
     // MARK: 单次探针
 
+    enum ProbeError: LocalizedError {
+        case unavailable
+        case busy
+        case stopped
+        case launchFailed
+        case timedOut
+        case terminated(Int32)
+        case invalidOutput
+
+        var errorDescription: String? {
+            switch self {
+            case .unavailable: return "适配器资源不可用"
+            case .busy: return "已有探针正在运行"
+            case .stopped: return "适配器已停止"
+            case .launchFailed: return "无法启动探针"
+            case .timedOut: return "探针超时"
+            case .terminated(let status): return "探针异常退出（\(status)）"
+            case .invalidOutput: return "探针输出无法解析"
+            }
+        }
+    }
+
     /// 静默兜底：stream 长时间没有事件时，用一次 `get` 确认「是暂停还是播放器已退出」。
     /// （播放中的曲目 elapsedTime 每秒变化，正常不会静默；静默只可能发生在暂停或进程异常。）
-    func probeOnce(completion: @escaping (Track?) -> Void) {
-        guard let layout else {
-            DispatchQueue.main.async { completion(nil) }
-            return
-        }
-        DispatchQueue.global(qos: .utility).async {
+    func probeOnce(completion: @escaping (Result<Track?, Error>) -> Void) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            guard let layout = self.layout else {
+                DispatchQueue.main.async { completion(.failure(ProbeError.unavailable)) }
+                return
+            }
+            guard !self.probeInFlight else {
+                DispatchQueue.main.async { completion(.failure(ProbeError.busy)) }
+                return
+            }
+            let generation = self.currentGeneration
+            guard !self.isStopped() else {
+                DispatchQueue.main.async { completion(.failure(ProbeError.stopped)) }
+                return
+            }
+            self.probeInFlight = true
+
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
             proc.arguments = [layout.script.path, layout.framework.path, "get", "--no-artwork"]
@@ -464,17 +623,41 @@ final class MediaRemoteAdapterClient {
             do {
                 try proc.run()
             } catch {
-                DispatchQueue.main.async { completion(nil) }
+                self.probeInFlight = false
+                DispatchQueue.main.async { completion(.failure(ProbeError.launchFailed)) }
                 return
             }
-            let deadline = Date().addingTimeInterval(4.0)
-            while proc.isRunning && Date() < deadline { usleep(50_000) }
-            if proc.isRunning { kill(proc.processIdentifier, SIGKILL) }
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            proc.waitUntilExit()
-            let text = String(data: data, encoding: .utf8) ?? ""
-            let track = Self.decode(getOutput: text)
-            DispatchQueue.main.async { completion(track) }
+            self.probeProcess = proc
+
+            DispatchQueue.global(qos: .utility).async {
+                let deadline = Date().addingTimeInterval(4.0)
+                while proc.isRunning && Date() < deadline { usleep(50_000) }
+                let timedOut = proc.isRunning
+                if timedOut { kill(proc.processIdentifier, SIGKILL) }
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                proc.waitUntilExit()
+                let text = String(data: data, encoding: .utf8) ?? ""
+                let result: Result<Track?, Error>
+                if timedOut {
+                    result = .failure(ProbeError.timedOut)
+                } else if proc.terminationStatus != 0 {
+                    result = .failure(ProbeError.terminated(proc.terminationStatus))
+                } else {
+                    result = Self.decodeProbeOutput(text)
+                }
+
+                self.queue.async {
+                    if self.probeProcess === proc {
+                        self.probeProcess = nil
+                        self.probeInFlight = false
+                    }
+                    guard self.currentGeneration == generation, !self.isStopped() else {
+                        DispatchQueue.main.async { completion(.failure(ProbeError.stopped)) }
+                        return
+                    }
+                    DispatchQueue.main.async { completion(result) }
+                }
+            }
         }
     }
 
@@ -506,14 +689,34 @@ final class MediaRemoteAdapterClient {
 
     /// 解析 `get` 的整段输出（单行 JSON；空字典表示当前没有曲目）。
     static func decode(getOutput text: String) -> Track? {
+        if case .success(let track) = decodeProbeOutput(text) { return track }
+        return nil
+    }
+
+    /// 探针必须区分“成功但无曲目”和“探测失败”，上层不能把失败当无曲目。
+    static func decodeProbeOutput(_ text: String) -> Result<Track?, Error> {
         for line in text.split(separator: "\n") {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
             guard trimmed.hasPrefix("{") else { continue }
             guard let data = trimmed.data(using: .utf8),
                   let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
-            if let track = decode(payload: payload).track { return track }
+            if (payload["type"] as? String) == "data",
+               let inner = payload["payload"] as? [String: Any] {
+                return decodeProbePayload(inner)
+            }
+            if payload["title"] != nil || payload["artist"] != nil || payload.isEmpty {
+                return decodeProbePayload(payload)
+            }
         }
-        return nil
+        return .failure(ProbeError.invalidOutput)
+    }
+
+    private static func decodeProbePayload(_ payload: [String: Any]) -> Result<Track?, Error> {
+        switch decode(payload: payload) {
+        case .ignore: return .failure(ProbeError.invalidOutput)
+        case .empty: return .success(nil)
+        case .track(let track): return .success(track)
+        }
     }
 
     static func decode(payload: [String: Any]) -> LineResult {

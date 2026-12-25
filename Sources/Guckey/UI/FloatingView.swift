@@ -76,7 +76,7 @@ struct FloatingView: View {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .fill(Color(red: 0.09, green: 0.10, blue: 0.13).opacity(0.82))
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(sourceColor.opacity(appState.isAnalyzing ? 0.45 : 0.30), lineWidth: 1)
+            .stroke(sourceColor.opacity(appState.hasCurrentResult && appState.isAnalyzing ? 0.45 : 0.30), lineWidth: 1)
         }
     }
 
@@ -96,7 +96,13 @@ struct FloatingView: View {
                             .font(.system(size: 10))
                             .foregroundColor(Self.dimText)
                     }
-                    keyMenu
+                    if appState.hasCurrentResult {
+                        keyMenu
+                    } else {
+                        Text("—")
+                            .font(.system(size: 27, weight: .bold, design: .rounded))
+                            .foregroundColor(.secondary)
+                    }
                     // 展示用流媒体原样全名；匹配仍然走归一化键，两者互不影响。
                     Text(songLine)
                         .font(.system(size: 9.5))
@@ -145,12 +151,12 @@ struct FloatingView: View {
                     .truncationMode(.middle)
                     .help(songLine)
                 Spacer()
-                Text("置信度 \(Int(appState.confidence * 100))%")
+                Text(appState.hasCurrentResult ? "置信度 \(Int(appState.confidence * 100))%" : "置信度 —")
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundColor(Self.dimText)
             }
 
-            ProgressView(value: min(1, max(0, appState.confidence)), total: 1)
+            ProgressView(value: appState.hasCurrentResult ? min(1, max(0, appState.confidence)) : 0, total: 1)
                 .accentColor(sourceColor)
                 .frame(height: 4)
 
@@ -170,9 +176,9 @@ struct FloatingView: View {
 
             HStack(spacing: 6) {
                 Text("Root").font(.system(size: 9)).foregroundColor(Self.dimText)
-                Text("\(appState.rootCCValue)").font(.system(size: 9, design: .monospaced))
+                Text(appState.hasCurrentResult ? "\(appState.rootCCValue)" : "—").font(.system(size: 9, design: .monospaced))
                 Text("· Scale").font(.system(size: 9)).foregroundColor(Self.dimText)
-                Text("\(appState.scaleCCValue)").font(.system(size: 9, design: .monospaced))
+                Text(appState.hasCurrentResult ? "\(appState.scaleCCValue)" : "—").font(.system(size: 9, design: .monospaced))
                 Spacer()
                 Text(appState.mapping.enabledTrackCount > 1
                      ? "CC#\(appState.mapping.macro.rootCC)/#\(appState.mapping.macro.scaleCC) · \(appState.mapping.enabledTrackCount)轨"
@@ -192,6 +198,7 @@ struct FloatingView: View {
     }
 
     private var decisionLine: String {
+        if !appState.hasCurrentResult { return "等待稳定结果…" }
         if let source = appState.keySource {
             return "\(source.label) · \(source.explanation)"
         }
@@ -202,6 +209,7 @@ struct FloatingView: View {
     }
 
     private var sourceLabelText: String {
+        if !appState.hasCurrentResult { return "等待" }
         if appState.isAnalyzing { return "AI 分析中" }
         return appState.keySource?.label ?? "待定"
     }
@@ -215,7 +223,7 @@ struct FloatingView: View {
     /// 来源指示灯：手动=绿、云端=蓝、AI=黄；AI 分析中带一圈脉冲。
     private var sourceIndicator: some View {
         ZStack {
-            if appState.isAnalyzing {
+            if appState.hasCurrentResult && appState.isAnalyzing {
                 Circle()
                     .stroke(sourceColor.opacity(0.75), lineWidth: 1.2)
                     .frame(width: 9, height: 9)
@@ -253,7 +261,7 @@ struct FloatingView: View {
                 appState.toggleVoxMinus()
             }
             Spacer()
-            Text(appState.keySource?.shortLabel ?? "WAIT")
+            Text(appState.hasCurrentResult ? (appState.keySource?.shortLabel ?? "WAIT") : "WAIT")
                 .font(.system(size: 9, weight: .bold, design: .monospaced))
                 .foregroundColor(sourceColor)
                 .padding(.horizontal, 6).padding(.vertical, 3)

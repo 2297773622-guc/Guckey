@@ -14,6 +14,8 @@ protocol KeyOutputStrategy: AnyObject {
     func apply(key: KeySignature, mapping: MIDIMapping)
     /// 心跳：仅当缓存与目标不一致时补发，正常情况下是空操作。
     func refresh()
+    /// 强制重申当前值：清空去重缓存并取消尚未执行的旧补发批次。
+    func refresh(force: Bool)
     /// 断开 / 暂停 / 退出时调用：清空「上次已发送」缓存，下次一定重发。
     func panic()
 }
@@ -46,6 +48,9 @@ final class MacroCCStrategy: KeyOutputStrategy {
     /// 上次发给某个 CC 编号的值（按 CC 编号分桶，而不是按轨道 —— 轨道启停不影响其它轨道）。
     private var lastRootSent: [Int: Int] = [:]
     private var lastScaleSent: [Int: Int] = [:]
+    /// 每次 apply/resend/panic/raw-send 都会递增，使已排队的旧补发批次失效。
+    private var generation: UInt64 = 0
+    private var repeatWork: [DispatchWorkItem] = []
 
     init(midi: any CCSink, log: @escaping (String) -> Void) {
         self.midi = midi
@@ -53,18 +58,29 @@ final class MacroCCStrategy: KeyOutputStrategy {
     }
 
     func apply(key: KeySignature, mapping: MIDIMapping) {
+        invalidateRepeats()
         lastKey = key
         lastMapping = mapping
         transmit(key: key, mapping: mapping)
     }
 
     func refresh() {
+        refresh(force: false)
+    }
+
+    func refresh(force: Bool) {
         guard let key = lastKey, let mapping = lastMapping else { return }
+        if force {
+            invalidateRepeats()
+            lastRootSent.removeAll()
+            lastScaleSent.removeAll()
+        }
         transmit(key: key, mapping: mapping)
     }
 
     /// 强制重发：清掉缓存后立刻再发一次（改完映射、DAW 重连时用）。
     func resend(key: KeySignature, mapping: MIDIMapping) {
+        invalidateRepeats()
         lastKey = key
         lastMapping = mapping
         lastRootSent.removeAll()
@@ -74,6 +90,7 @@ final class MacroCCStrategy: KeyOutputStrategy {
 
     func panic() {
         // CC 没有「按住的音符」，不存在卡音；清缓存即可。
+        invalidateRepeats()
         lastRootSent.removeAll()
         lastScaleSent.removeAll()
         lastKey = nil
@@ -85,6 +102,8 @@ final class MacroCCStrategy: KeyOutputStrategy {
     /// `groupIndex` 为空 → 发给全部已启用轨道（校准数值各轨共享）；
     /// 指定轨道序号 → 只发那一组（Learn 扫动时用，避免把其它轨道一起扫）。
     func sendRaw(role: MacroCCRole, value: Int, mapping: MIDIMapping, groupIndex: Int? = nil) {
+        // 校准/扫动是新的权威值，旧基调的延迟补发不能随后覆盖它。
+        invalidateRepeats()
         let cfg = mapping.macro
         for group in targets(in: mapping, groupIndex: groupIndex) {
             let number = role == .root ? group.rootCC : group.scaleCC
@@ -153,11 +172,21 @@ final class MacroCCStrategy: KeyOutputStrategy {
         let repeats = max(1, cfg.repeatCount)
         guard repeats > 1 else { return }
         let gap = max(5, cfg.repeatGapMs)
+        let expectedGeneration = generation
         for index in 1..<repeats {
-            DispatchQueue.main.asyncAfter(deadline: .now() + Double(gap * index) / 1000.0) { [weak self] in
-                self?.midi.sendCC(number: number, value: value, channel: channel)
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.generation == expectedGeneration else { return }
+                self.midi.sendCC(number: number, value: value, channel: channel)
             }
+            repeatWork.append(work)
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(gap * index) / 1000.0, execute: work)
         }
+    }
+
+    private func invalidateRepeats() {
+        generation &+= 1
+        for work in repeatWork { work.cancel() }
+        repeatWork.removeAll()
     }
 }
 

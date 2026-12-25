@@ -6,6 +6,13 @@ import Foundation
 /// 写入由 Guckey Control 负责，两边职责分开，主程序不需要写权限。
 final class CloudTableClient {
 
+    struct FetchResult {
+        let songs: [CloudSong]
+        let totalCount: Int
+        let invalidCount: Int
+        let isComplete: Bool
+    }
+
     struct APIError: LocalizedError {
         var http: Int
         var code: Int
@@ -30,14 +37,19 @@ final class CloudTableClient {
     }
 
     private let config: CloudConfig
-    private let api = "https://open.feishu.cn/open-apis"
+    private let api: String
+    private let session: URLSession
     private var token: String?
     private var tokenExpiry: Date = .distantPast
     private var appToken: String = ""
     private var tableID: String = ""
 
-    init(config: CloudConfig) {
+    init(config: CloudConfig,
+         session: URLSession = .shared,
+         apiBaseURL: String = "https://open.feishu.cn/open-apis") {
         self.config = config
+        self.session = session
+        self.api = apiBaseURL
         self.tableID = config.tableID.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
@@ -121,31 +133,47 @@ final class CloudTableClient {
     // MARK: 读
 
     /// 全量拉取。曲库是几百条量级，一次 500 行，通常 1 个请求就够。
-    func fetchAll() async throws -> [CloudSong] {
+    /// 分页缺 token、重复 token、超页数或总超时都视为不完整，调用方不得 prune。
+    func fetchAll() async throws -> FetchResult {
         let app = try await resolveAppToken()
         let table = try await resolveTableID()
         var songs: [CloudSong] = []
         var pageToken: String?
+        var seenTokens = Set<String>()
+        var totalCount = 0
+        var invalidCount = 0
+        var reportedTotal = 0
+        let deadline = Date().addingTimeInterval(120)
+        var pageCount = 0
+        let maxPages = 100
 
         repeat {
+            pageCount += 1
+            guard pageCount <= maxPages, Date() < deadline else {
+                throw APIError(http: 0, code: -1, message: "云端分页超时或页数过多，已放弃同步")
+            }
             var query = [URLQueryItem(name: "page_size", value: "500")]
             if let pageToken { query.append(URLQueryItem(name: "page_token", value: pageToken)) }
             let (data, http) = try await send(path: "/bitable/v1/apps/\(app)/tables/\(table)/records/search",
                                               method: "POST", query: query, body: [:], authorized: true)
             let obj = try decode(data, http: http)
             let payload = obj["data"] as? [String: Any] ?? [:]
-            for item in (payload["items"] as? [[String: Any]]) ?? [] {
-                guard let recordID = item["record_id"] as? String else { continue }
+            reportedTotal = max(reportedTotal, (payload["total"] as? Int) ?? 0)
+            let items = (payload["items"] as? [[String: Any]]) ?? []
+            totalCount += items.count
+            for item in items {
+                guard let recordID = item["record_id"] as? String else { invalidCount += 1; continue }
                 let fields = (item["fields"] as? [String: Any]) ?? [:]
                 let title = Self.text(fields[Field.title])
                 let artist = Self.text(fields[Field.artist])
-                guard !title.isEmpty else { continue }
+                guard !title.isEmpty else { invalidCount += 1; continue }
 
                 // 「调」优先；数字列只在文字为空时兜底
                 let root = Self.int(fields[Field.root])
                 let keyText = Self.text(fields[Field.key])
                 let scaleText = Self.text(fields[Field.scale])
                 guard let signature = Self.signature(root: root, keyText: keyText, scaleText: scaleText) else {
+                    invalidCount += 1
                     continue
                 }
 
@@ -157,10 +185,23 @@ final class CloudTableClient {
                                        updatedAt: Self.millisString(fields[Field.updatedAt]),
                                        songKey: songKey))
             }
-            pageToken = (payload["has_more"] as? Bool) == true ? (payload["page_token"] as? String) : nil
+            if (payload["has_more"] as? Bool) == true {
+                guard let next = payload["page_token"] as? String, !next.isEmpty else {
+                    throw APIError(http: http, code: -1, message: "云端分页缺少 page_token，已放弃同步")
+                }
+                guard seenTokens.insert(next).inserted else {
+                    throw APIError(http: 0, code: -1, message: "云端分页 page_token 重复，已放弃同步")
+                }
+                pageToken = next
+            } else {
+                pageToken = nil
+            }
         } while pageToken != nil
 
-        return songs
+        return FetchResult(songs: songs,
+                            totalCount: max(totalCount, reportedTotal),
+                            invalidCount: invalidCount,
+                            isComplete: invalidCount == 0 && totalCount >= reportedTotal)
     }
 
     func count() async throws -> Int {
@@ -202,7 +243,7 @@ final class CloudTableClient {
         }
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await session.data(for: request)
             return (data, (response as? HTTPURLResponse)?.statusCode ?? -1)
         } catch let error as URLError {
             let hint: String
@@ -290,12 +331,20 @@ final class CloudSyncManager {
 
     private let db: KeyDatabase
     private let settings = SettingsStore.shared
+    private let session: URLSession
 
     var onStateChange: ((SyncState) -> Void)?
     var onProgress: ((String) -> Void)?
     var onError: ((String) -> Void)?
+    /// 原子替换成功后调用，供决策引擎对当前歌曲重新定级。
+    var onNeedRelevel: (() -> Void)?
 
-    private(set) var config: CloudConfig
+    private var _config: CloudConfig
+    private var configGeneration: UInt64 = 0
+    var config: CloudConfig {
+        syncLock.lock(); defer { syncLock.unlock() }
+        return _config
+    }
 
     /// 上一次同步还没结束就再点「全量刷新」，直接忽略。
     /// 用锁而不是裸 Bool：sync 在后台任务里跑，`isSyncing` 以前是跨线程读写的。
@@ -319,14 +368,35 @@ final class CloudSyncManager {
         syncLock.unlock()
     }
 
-    init(db: KeyDatabase = .shared) {
+    init(db: KeyDatabase = .shared, session: URLSession = .shared, config: CloudConfig? = nil) {
         self.db = db
-        self.config = settings.cloudConfig
+        self.session = session
+        self._config = config ?? settings.cloudConfig
     }
 
     func updateConfig(_ newValue: CloudConfig) {
-        config = newValue
+        syncLock.lock()
+        _config = newValue
+        configGeneration += 1
+        syncLock.unlock()
         settings.cloudConfig = newValue
+    }
+
+    private func configSnapshot() -> (CloudConfig, UInt64) {
+        syncLock.lock(); defer { syncLock.unlock() }
+        return (_config, configGeneration)
+    }
+
+    private func isCurrentConfigGeneration(_ generation: UInt64) -> Bool {
+        syncLock.lock(); defer { syncLock.unlock() }
+        return configGeneration == generation
+    }
+
+    private func replaceCloudIfCurrent(_ generation: UInt64,
+                                       songs: [CloudSong]) -> (current: Bool, result: KeyDatabase.CloudReplaceResult?) {
+        syncLock.lock(); defer { syncLock.unlock() }
+        guard configGeneration == generation else { return (false, nil) }
+        return (true, db.replaceCloud(songs))
     }
 
     var state: SyncState {
@@ -338,11 +408,14 @@ final class CloudSyncManager {
     // MARK: 同步
 
     func sync(force: Bool = false) async {
+        _ = force
         guard beginSync() else { return }
         publishProgress("准备同步…")
         defer { endSync() }
 
-        guard !config.link.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        let snapshot = configSnapshot()
+        let client = CloudTableClient(config: snapshot.0, session: session)
+        guard !snapshot.0.link.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             let message = "还没配置云端曲库"
             db.saveSyncState(lastUpdatedAt: nil, lastError: message)
             publishProgress("")
@@ -352,15 +425,41 @@ final class CloudSyncManager {
 
         publishProgress("正在读取云端曲库…")
         do {
-            let client = CloudTableClient(config: config)
-            let songs = try await client.fetchAll()
-            let written = db.upsertCloud(songs)
-            // 云端删掉的歌，本地缓存也要跟着消失，否则会一直命中旧调性
-            let pruned = db.pruneCloud(keeping: Set(songs.map(\.id)))
-            db.saveSyncState(lastUpdatedAt: nil, lastError: nil)
+            let fetched = try await client.fetchAll()
+            guard isCurrentConfigGeneration(snapshot.1) else {
+                publishProgress("配置已变更，丢弃旧配置的同步结果")
+                return
+            }
+            guard fetched.isComplete else {
+                throw CloudTableClient.APIError(http: 0, code: -1,
+                    message: "云端结果不完整（\(fetched.invalidCount) 条非法记录），未修改本地缓存")
+            }
+
+            // 空结果可能是“应用没被加为协作者”或权限/字段异常。已有缓存时宁可保留，
+            // 也不能把正确调性清空后回退到 AI。
+            if fetched.songs.isEmpty, db.cloudCount() > 0 {
+                publishProgress("云端返回 0 条，保留现有 \(db.cloudCount()) 条缓存")
+                onStateChange?(state)
+                return
+            }
+
+            // 配置代次检查与本地写入放在同一把锁内，避免旧配置 in-flight 结果覆盖新配置。
+            let write = replaceCloudIfCurrent(snapshot.1, songs: fetched.songs)
+            let stillCurrent = write.current
+            let replacement = write.result
+            guard stillCurrent else {
+                publishProgress("配置已变更，丢弃旧配置的同步结果")
+                return
+            }
+            guard let replacement else {
+                throw CloudTableClient.APIError(http: 0, code: -1,
+                    message: "本地数据库写入失败：\(db.lastError ?? "未知错误")")
+            }
+            let pruned = replacement.pruned
             let tail = pruned > 0 ? "，清理 \(pruned) 条已删除" : ""
-            publishProgress("同步完成：云端 \(songs.count) 条，本地更新 \(written) 条\(tail)")
+            publishProgress("同步完成：云端 \(fetched.songs.count) 条，本地更新 \(replacement.written) 条\(tail)")
             onStateChange?(state)
+            DispatchQueue.main.async { [weak self] in self?.onNeedRelevel?() }
         } catch {
             let message = CloudTableClient.describe(error)
             db.saveSyncState(lastUpdatedAt: nil, lastError: message)
@@ -372,12 +471,16 @@ final class CloudSyncManager {
 
     /// 管理页「测试连接」。
     func testConnection() async -> String {
-        guard !config.link.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        let snapshot = configSnapshot()
+        guard !snapshot.0.link.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return "❌ 还没填表格链接"
         }
         do {
-            let client = CloudTableClient(config: config)
+            let client = CloudTableClient(config: snapshot.0, session: session)
             let count = try await client.count()
+            guard isCurrentConfigGeneration(snapshot.1) else {
+                return "❌ 配置已变更，请重新测试"
+            }
             var lines = ["✅ 云端曲库：连接正常，可读 \(count) 条"]
             if count == 0 {
                 lines.append("   表是空的 —— 配置没问题，用 Guckey Control 把本地记录导进来即可。")

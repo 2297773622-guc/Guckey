@@ -7,6 +7,8 @@
 
 > 本仓库包含 Guckey 主程序，以及 `docs/` 下的产品页面（GitHub Pages 发布源）。云端曲库的写入工具与服务端凭据不在其中。
 
+> **当前开发版本：v1.4.1 Beta 1（build 18）**。本版聚焦输出门禁、MIDI 连发可靠性、检测并发、媒体/云端稳定性、VoxMinus 活性与 universal 发布流程。
+
 ---
 
 ## 1. 核心逻辑：三级基调决策
@@ -44,6 +46,8 @@ Studio One 外部设备 → 宏旋钮 → 插件 Key / Scale
 | 置信度下限 | 0.70 | Krumhansl 相关系数低于此值的单帧直接丢弃 |
 | 滑动窗口 | 10 s | 窗口内某调占比 > 60% 才允许输出 |
 | 首次锁定最少样本 | 6 | 防止 2–3 帧就抢锁（占比虚高） |
+| 首次锁定最小证据时长 | 2 s | 同时要求真实音频覆盖时长，避免短 burst 抢锁 |
+| 最小调性边际 | 0.10 | 最佳调与次优调的相关性差异低于此值视为歧义 |
 | 迟滞保持时长 | 3 s | 新调性连续保持这么久才允许切换 |
 | 迟滞置信度优势 | 0.15 | 需高出 `locked + 0.15 × (1 − locked)`（按剩余余量折算，保证可达） |
 | 启动静默 | 6 s | 切歌后这段时间不发 CC |
@@ -147,7 +151,7 @@ Guckey/
 │   │   ├── Models.swift              # SongIdentity / KeyResult / KeySource / 映射模型
 │   │   └── AppState.swift            # 单一状态源
 │   └── UI/
-│       ├── MainWindowView.swift      # 7 个 Tab + 来源色标 + AI 脉冲
+│       ├── MainWindowView.swift      # 6 个 Tab + 来源色标 + AI 脉冲
 │       ├── FloatingView.swift        # 悬浮窗（上方固定、下方展开）
 │       ├── KeyPicker.swift           # 24 调网格选择器
 │       ├── KnobView.swift            # 滚轮 / 拖动的强度旋钮
@@ -198,8 +202,8 @@ Guckey/
 连接参数不写进源码。仓库里只有占位模板 `Resources/CloudConfig.example.json`；
 真实凭据放在本地文件，`BuiltinCloud` 按这个顺序查找：
 
-1. App 包内 `Contents/Resources/CloudConfig.json`（打包分发用）
-2. `~/Library/Application Support/Guckey/CloudConfig.json`（`swift build` 直接跑用）
+1. `~/Library/Application Support/Guckey/CloudConfig.json`（推荐）
+2. App 包内 `Contents/Resources/CloudConfig.json`（仅限私有测试包；不要装共享 Secret）
 
 ```bash
 mkdir -p ~/Library/Application\ Support/Guckey
@@ -209,7 +213,7 @@ chmod 600 ~/Library/Application\ Support/Guckey/CloudConfig.json
 ```
 
 两个文件都找不到时全部留空 —— App 正常启动，只是云端库显示「未配置」，
-也可以在「云端库 → 高级设置」里直接填（存 UserDefaults，优先于本地文件），改乱了点「恢复内置」。
+也可以在「云端库 → 高级设置」里直接填（Secret 存 Keychain，优先于本地文件），改乱了点「恢复内置」。
 
 > 换一张表 / 换一个应用时才需要动这些（有云端库管理权限的人操作）：
 >
@@ -223,7 +227,9 @@ chmod 600 ~/Library/Application\ Support/Guckey/CloudConfig.json
 
 - **全量拉取**：云端接口不提供 `updated_at > cursor` 这类增量过滤。曲库是几百条量级，
   一次 500 行、通常 1 个请求就够，所以每次同步都整体覆盖本地缓存；
-- **顺带清理**：不在本次结果里的 `record_id` 会被 `pruneCloud` 删掉 ——
+- **完整结果才替换**：只有分页完整、没有非法记录时才原子替换本地缓存；
+  空结果或不完整结果会保留旧缓存，避免权限/字段异常把正确调性清空；
+- **顺带清理**：完整同步时，不在本次结果里的 `record_id` 会被 `pruneCloud` 删掉 ——
   你在表里删了一首歌，本地缓存不会继续拿旧调性去命中；
 - 查询仍然只读本地 SQLite，切歌不发任何网络请求。
 
@@ -278,12 +284,12 @@ Studio One 的外部设备 / Control Link 按 **CC 编号** 学习，同一组 C
 
 - 始终**单通道**发送（默认通道 1，可在映射里改）；不做多通道广播。
 - 每条 CC 默认连发 2 次（间隔 25 ms），对「同值 CC 不响应」的链路更稳。
-- 心跳每 2 秒一次，值未变化时是空操作。
+- 心跳每 2 秒一次，值未变化时默认是空操作；「重申当前基调」走强制路径，会取消尚未执行的旧补发批次并重发当前值。
 
 ### Studio One 配置（一次性）
 
 1. Guckey 已创建虚拟源 `Guckey`（设置页可改名）。
-2. Studio One → 选项 → 外部设备 → 添加 → 新建键盘：名称 `Guckey`，接收自 `Guckey`，**MIDI 通道只勾 1**（默认单通道发送）。
+2. Studio One → 选项 → 外部设备 → 添加 → 新建键盘：名称 `Guckey`，接收自 `Guckey`，MIDI 通道勾选「MIDI 映射」里实际配置的 Root/Scale 通道（默认 1）；若强度通道不同，再为强度配置对应通道。
 3. 宏控制面板里对旋钮做 MIDI 学习，同时点 Guckey「扫动 Root 旋钮」。
 4. 新建空旋钮 → 添加目标 = 插件的 Scale 参数 → 点「扫动 Scale 旋钮」学习。
 5. 对插件 Key / Scale 确认一次「添加目标」映射。
@@ -299,14 +305,15 @@ Studio One 的外部设备 / Control Link 按 **CC 编号** 学习，同一组 C
 
 ```bash
 swift build --disable-sandbox                 # Debug
-swift test  --disable-sandbox                 # 105 项单元测试
+swift test  --disable-sandbox                 # 单元测试（1.4.1 Beta 1：164 项）
 ./Scripts/build_adapter.sh                    # 编译 MediaRemote 适配器（首次打包前跑一次）
-./Scripts/package_dmg.sh                      # 通用二进制 + 签名 + DMG
+BETA_SUFFIX=beta.1 ./Scripts/package_dmg.sh   # Guckey-1.4.1-beta.1.dmg（开发签名，未公证）
 open "../Guckey-<version>.dmg"
 ```
 
 - `--disable-sandbox`：SwiftPM 生成 manifest 时偶发 `sandbox_apply` 失败，与本工程代码无关。
-- 打包脚本从 `Resources/Info.plist` 读版本号，产出 `Guckey-<version>.dmg`（universal，已 ad-hoc / 开发证书签名）。
+- 打包脚本从 `Resources/Info.plist` 读版本号；`BETA_SUFFIX=beta.1` 产出 `Guckey-1.4.1-beta.1.dmg`。主 App、VoxMinus、MediaRemote adapter 都会做 universal 架构与签名校验。
+- 公开发布使用 `RELEASE_MODE=1 HARDENED_RUNTIME=1 SIGN_IDENTITY="Developer ID Application: …"`，并提供 `NOTARYTOOL_PROFILE` 或 Apple ID 应用专用密码；release 模式缺证书/公证条件会直接失败，不会静默降级。
 - `build_adapter.sh` 的产物在 `Resources/MediaRemoteAdapter/`（不入库）；`package_dmg.sh` 缺它会**继续打包**并打印警告，
   只是 App 内「媒体来源」会自动降级到 AppleScript / 窗口标题。
 
@@ -333,8 +340,11 @@ pgrep -lf mediaremote-adapter.pl             # 应当没有任何输出
 
 **开关怎么传到宿主里的插件**：宿主的插入效果器收不到 MIDI，走不了 CC。
 Guckey 往 `~/Library/Application Support/Guckey/voxminus.state` 写 `1` / `0`，
-插件后台线程每 100 ms 读一次（音频线程只读一个 atomic，不做 IO）。
+并定期刷新文件 mtime；插件后台线程每 100 ms 读一次（音频线程只读一个 atomic，不做 IO）。
+文件超过 15 秒没有更新即视为 Guckey 已退出/崩溃，插件恢复常开，避免关闭 Guckey 后永久旁路。
 不需要 MIDI 学习、不需要宿主配合、也不需要辅助功能权限。
+
+安装面板会先校验 universal 架构与代码签名，再通过临时副本 + 备份 + 原子 swap 安装；失败会回滚旧版。
 
 **插件是独立的效果器**，不参与 Guckey 的音频链路 —— 它插在宿主里放伴奏的那条轨道上，
 就地做中置声道消除。所以：
@@ -363,10 +373,14 @@ Guckey 往 `~/Library/Application Support/Guckey/voxminus.state` 写 `1` / `0`�
 源码在仓库 `VoxMinus/`（JUCE 8 + 纯 C++ DSP 内核）。`tests/dsp_test.cpp` 不依赖 JUCE / DAW，
 可直接验证 DSP：`clang++ -std=c++17 -O2 tests/dsp_test.cpp -o /tmp/vox_test && /tmp/vox_test`（10 项）。
 
+参数 click 手工回归：在 DAW 中循环播放一段持续和弦，录制输出的同时把「低频保护」从 80 Hz 缓慢扫到 450 Hz，再快速来回切换；监听是否出现咔哒/爆音。当前分频系数在音频线程做约 5 ms 插值，正常不应听到明显瞬态。
+
 ```bash
 ./VoxMinus/Scripts/build_and_install.sh            # 编译 + 装到 VST3 目录 + 同步到 Resources/VoxMinus
 ./VoxMinus/Scripts/build_and_install.sh --no-install   # 只编译
 ```
+
+构建脚本强制 `arm64 + x86_64`，并在安装前执行 `lipo -verify_arch` 与 `codesign --verify --deep --strict`。
 
 > JUCE 8 采用 **GPLv3 / 商业双许可**。分发编译产物属于「分发」，需要让插件遵守 GPLv3，
 > 或取得 JUCE 商业许可。仅自己使用不受影响。
@@ -380,7 +394,7 @@ Guckey 往 `~/Library/Application Support/Guckey/voxminus.state` 写 `1` / `0`�
 | 屏幕录制 | 模式 B（ScreenCaptureKit 系统音频）首次运行 |
 | 麦克风 | 模式 A（麦克风 / 线路输入） |
 | 自动化（Apple Events） | 仅在自动降级到 AppleScript 时，从 Music / Spotify 读取曲目 |
-| 辅助功能 | 不需要。媒体接入走 perl + 管道，不碰辅助功能、不碰屏幕录制 |
+| 辅助功能 | 不需要。媒体接入走 perl + 管道；屏幕录制仅用于模式 B 的系统音频捕获 |
 
 音频只进 DSP，不录制、不上传、不进入输出链路。
 

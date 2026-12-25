@@ -10,6 +10,8 @@ protocol AudioCapturing: AnyObject {
     /// (单声道 Float 采样, 采样率)
     var onSamples: (([Float], Double) -> Void)? { get set }
     var onError: ((String) -> Void)? { get set }
+    /// 捕获真正启动成功后回调；启动失败只回调 onError。
+    var onStarted: (() -> Void)? { get set }
     func start()
     func stop()
 }
@@ -58,6 +60,7 @@ class MicrophoneCapture: AudioCapturing {
 
     var onSamples: (([Float], Double) -> Void)?
     var onError: ((String) -> Void)?
+    var onStarted: (() -> Void)?
 
     private let engine = AVAudioEngine()
     private let sourceLabel: String
@@ -76,11 +79,13 @@ class MicrophoneCapture: AudioCapturing {
     init(sourceLabel: String = "麦克风输入") { self.sourceLabel = sourceLabel }
 
     func start() {
-        engineQueue.async { [weak self] in self?.startOnQueue() }
+        engineQueue.async { self.startOnQueue() }
     }
 
     func stop() {
-        engineQueue.async { [weak self] in self?.stopOnQueue() }
+        // 必须强引用 self：KeyDetectionEngine 会在 stop() 返回后立刻释放 capture，
+        // 若这里用 weak self，清理队列可能尚未执行，AVAudioEngine 就失去了停止机会。
+        engineQueue.async { self.stopOnQueue() }
     }
 
     // MARK: 串行队列内部
@@ -107,7 +112,9 @@ class MicrophoneCapture: AudioCapturing {
         do {
             try engine.start()
             isRunning = true
+            onStarted?()
         } catch {
+            isRunning = false
             onError?("\(sourceLabel) 启动失败：\(error.localizedDescription)")
         }
     }

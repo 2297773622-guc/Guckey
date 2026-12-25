@@ -30,15 +30,42 @@ namespace vox {
 struct Biquad {
     double b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0;
     double z1 = 0.0, z2 = 0.0;
+    double targetB0 = 0.0, targetB1 = 0.0, targetB2 = 0.0;
+    double targetA1 = 0.0, targetA2 = 0.0;
+    double coefficientAlpha = 1.0;
+    bool smoothing = false;
 
     void reset() { z1 = z2 = 0.0; }
 
-    /// 只换系数、保留内部状态：改分频点时不会「啪」一声。
-    void setCoefficients(const Biquad& o) noexcept {
-        b0 = o.b0; b1 = o.b1; b2 = o.b2; a1 = o.a1; a2 = o.a2;
+    /// 只换系数、保留内部状态；alpha < 1 时在音频线程逐采样插值，避免分频点变化产生 click。
+    void setCoefficients(const Biquad& o, double alpha = 1.0) noexcept {
+        coefficientAlpha = alpha;
+        if (alpha >= 0.999)
+        {
+            b0 = o.b0; b1 = o.b1; b2 = o.b2; a1 = o.a1; a2 = o.a2;
+            smoothing = false;
+        }
+        else
+        {
+            targetB0 = o.b0; targetB1 = o.b1; targetB2 = o.b2;
+            targetA1 = o.a1; targetA2 = o.a2;
+            smoothing = true;
+        }
     }
 
     inline float process(float x) noexcept {
+        if (smoothing)
+        {
+            b0 += (targetB0 - b0) * coefficientAlpha;
+            b1 += (targetB1 - b1) * coefficientAlpha;
+            b2 += (targetB2 - b2) * coefficientAlpha;
+            a1 += (targetA1 - a1) * coefficientAlpha;
+            a2 += (targetA2 - a2) * coefficientAlpha;
+            if (std::abs(b0 - targetB0) < 1e-9 && std::abs(b1 - targetB1) < 1e-9
+                && std::abs(b2 - targetB2) < 1e-9 && std::abs(a1 - targetA1) < 1e-9
+                && std::abs(a2 - targetA2) < 1e-9)
+                smoothing = false;
+        }
         const double y = b0 * x + z1;
         z1 = b1 * x - a1 * y + z2;
         z2 = b2 * x - a2 * y;
@@ -119,6 +146,7 @@ public:
     void prepare(double sampleRate) {
         sampleRate_ = sampleRate > 0 ? sampleRate : 44100.0;
         crossoverHz_ = defaultCrossoverHz;
+        coefficientAlpha_ = 1.0;
         updateSplitFilters();
         airLP1_ = airLP2_ = Biquad::lowPass(sampleRate_, airSplitHz, 0.7071067811865476);
         airHP1_ = airHP2_ = Biquad::highPass(sampleRate_, airSplitHz, 0.7071067811865476);
@@ -126,6 +154,7 @@ public:
         reset();
         // 参数平滑时间常数 ~12 ms，拧旋钮时不出拉链噪声
         smoothCoef_ = 1.0f - std::exp(-1.0f / (0.012f * static_cast<float>(sampleRate_)));
+        coefficientAlpha_ = 1.0 - std::exp(-1.0 / (0.005 * sampleRate_));
         gain_ = 1.0f;
         tame_ = 0.0f;
     }
@@ -208,19 +237,20 @@ private:
         const auto lo2 = Biquad::lowPass(sampleRate_, crossoverHz_, q2);
         const auto hi1 = Biquad::highPass(sampleRate_, crossoverHz_, q1);
         const auto hi2 = Biquad::highPass(sampleRate_, crossoverHz_, q2);
-        lowLP_[0].setCoefficients(lo1);
-        lowLP_[1].setCoefficients(lo2);
-        lowLP_[2].setCoefficients(lo1);
-        lowLP_[3].setCoefficients(lo2);
-        lowHP_[0].setCoefficients(hi1);
-        lowHP_[1].setCoefficients(hi2);
-        lowHP_[2].setCoefficients(hi1);
-        lowHP_[3].setCoefficients(hi2);
+        lowLP_[0].setCoefficients(lo1, coefficientAlpha_);
+        lowLP_[1].setCoefficients(lo2, coefficientAlpha_);
+        lowLP_[2].setCoefficients(lo1, coefficientAlpha_);
+        lowLP_[3].setCoefficients(lo2, coefficientAlpha_);
+        lowHP_[0].setCoefficients(hi1, coefficientAlpha_);
+        lowHP_[1].setCoefficients(hi2, coefficientAlpha_);
+        lowHP_[2].setCoefficients(hi1, coefficientAlpha_);
+        lowHP_[3].setCoefficients(hi2, coefficientAlpha_);
     }
 
     double sampleRate_ = 44100.0;
     double crossoverHz_ = defaultCrossoverHz;
     float smoothCoef_ = 0.003f;
+    double coefficientAlpha_ = 1.0;
     float gain_ = 1.0f;
     float tame_ = 0.0f;
 

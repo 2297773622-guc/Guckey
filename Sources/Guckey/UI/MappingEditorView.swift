@@ -7,6 +7,7 @@ import SwiftUI
 struct MappingEditorView: View {
     @EnvironmentObject private var appState: AppState
     @State private var draft: MIDIMapping = .default
+    @State private var didLoad = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -38,7 +39,11 @@ struct MappingEditorView: View {
                 .buttonStyle(.borderedProminent)
             }
         }
-        .onAppear { draft = appState.mapping }
+        .onAppear {
+            guard !didLoad else { return }
+            didLoad = true
+            draft = appState.mapping
+        }
     }
 
     // MARK: 宏控制

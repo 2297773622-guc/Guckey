@@ -117,6 +117,7 @@ final class KeyDatabase {
             }
             return false
         }
+        lastError = nil
         return true
     }
 
@@ -149,7 +150,7 @@ final class KeyDatabase {
 
     // MARK: 第一级：手动记录
 
-    func saveManual(_ identity: SongIdentity, key: KeySignature) -> ManualKeyRecord {
+    func saveManual(_ identity: SongIdentity, key: KeySignature) -> ManualKeyRecord? {
         queue.sync {
             let record = ManualKeyRecord(songKey: identity.storageKey,
                                          title: identity.title,
@@ -164,17 +165,17 @@ final class KeyDatabase {
                 key_root=excluded.key_root, scale=excluded.scale,
                 updated_at=excluded.updated_at;
             """
-            if let stmt = prepare(sql) {
-                bind(stmt, 1, record.songKey)
-                bind(stmt, 2, record.title)
-                bind(stmt, 3, record.artist)
-                bind(stmt, 4, record.key.root.rawValue)
-                bind(stmt, 5, record.key.mode.rawValue)
-                bind(stmt, 6, record.updatedAt.timeIntervalSince1970)
-                if sqlite3_step(stmt) != SQLITE_DONE {
-                    lastError = String(cString: sqlite3_errmsg(handle))
-                }
-                sqlite3_finalize(stmt)
+            guard let stmt = prepare(sql) else { return nil }
+            defer { sqlite3_finalize(stmt) }
+            bind(stmt, 1, record.songKey)
+            bind(stmt, 2, record.title)
+            bind(stmt, 3, record.artist)
+            bind(stmt, 4, record.key.root.rawValue)
+            bind(stmt, 5, record.key.mode.rawValue)
+            bind(stmt, 6, record.updatedAt.timeIntervalSince1970)
+            guard sqlite3_step(stmt) == SQLITE_DONE else {
+                lastError = String(cString: sqlite3_errmsg(handle))
+                return nil
             }
             return record
         }
@@ -202,12 +203,17 @@ final class KeyDatabase {
         }
     }
 
-    func removeManual(songKey: String) {
+    @discardableResult
+    func removeManual(songKey: String) -> Bool {
         queue.sync {
-            guard let stmt = prepare("DELETE FROM manual_keys WHERE song_key = ?;") else { return }
+            guard let stmt = prepare("DELETE FROM manual_keys WHERE song_key = ?;") else { return false }
+            defer { sqlite3_finalize(stmt) }
             bind(stmt, 1, songKey)
-            sqlite3_step(stmt)
-            sqlite3_finalize(stmt)
+            guard sqlite3_step(stmt) == SQLITE_DONE else {
+                lastError = String(cString: sqlite3_errmsg(handle))
+                return false
+            }
+            return true
         }
     }
 
@@ -227,34 +233,149 @@ final class KeyDatabase {
 
     // MARK: 第二级：云端缓存
 
+    struct CloudReplaceResult {
+        let written: Int
+        let pruned: Int
+        let cachedCount: Int
+    }
+
+    private func beginTransaction() -> Bool {
+        guard execute("BEGIN IMMEDIATE;") else {
+            rollbackPreservingError()
+            return false
+        }
+        return true
+    }
+
+    private func rollbackPreservingError() {
+        let saved = lastError
+        _ = execute("ROLLBACK;")
+        lastError = saved
+    }
+
+    private func commitTransaction() -> Bool {
+        guard execute("COMMIT;") else {
+            rollbackPreservingError()
+            return false
+        }
+        return true
+    }
+
+    private func upsertCloudLocked(_ songs: [CloudSong]) -> Int? {
+        let sql = """
+        INSERT INTO cloud_keys (id, song_key, song_name, artist, key_root, scale, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            song_key=excluded.song_key, song_name=excluded.song_name,
+            artist=excluded.artist, key_root=excluded.key_root,
+            scale=excluded.scale, updated_at=excluded.updated_at;
+        """
+        guard let stmt = prepare(sql) else { return nil }
+        defer { sqlite3_finalize(stmt) }
+        var written = 0
+        for song in songs {
+            sqlite3_reset(stmt)
+            sqlite3_clear_bindings(stmt)
+            bind(stmt, 1, song.id)
+            bind(stmt, 2, song.songKey)
+            bind(stmt, 3, song.songName)
+            bind(stmt, 4, song.artist)
+            bind(stmt, 5, song.key.root.rawValue)
+            bind(stmt, 6, song.key.mode.rawValue)
+            bind(stmt, 7, song.updatedAt)
+            guard sqlite3_step(stmt) == SQLITE_DONE else {
+                lastError = String(cString: sqlite3_errmsg(handle))
+                return nil
+            }
+            written += 1
+        }
+        return written
+    }
+
+    private func pruneCloudLocked(keeping ids: Set<String>) -> Int? {
+        var stale: [String] = []
+        if let stmt = prepare("SELECT id FROM cloud_keys;") {
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                let id = text(stmt, 0)
+                if !ids.contains(id) { stale.append(id) }
+            }
+            sqlite3_finalize(stmt)
+        }
+        guard !stale.isEmpty else { return 0 }
+
+        guard let stmt = prepare("DELETE FROM cloud_keys WHERE id = ?;") else { return nil }
+        defer { sqlite3_finalize(stmt) }
+        var removed = 0
+        for id in stale {
+            sqlite3_reset(stmt)
+            sqlite3_clear_bindings(stmt)
+            bind(stmt, 1, id)
+            guard sqlite3_step(stmt) == SQLITE_DONE else {
+                lastError = String(cString: sqlite3_errmsg(handle))
+                return nil
+            }
+            removed += 1
+        }
+        return removed
+    }
+
+    private func saveSyncStateLocked(lastUpdatedAt: String?,
+                                     lastError: String?,
+                                     now: Date = Date()) -> Bool {
+        let sql = """
+        UPDATE sync_state SET
+            last_updated_at = COALESCE(?, last_updated_at),
+            last_sync_at = ?,
+            cached_count = (SELECT COUNT(*) FROM cloud_keys),
+            last_error = ?
+        WHERE id = 1;
+        """
+        guard let stmt = prepare(sql) else { return false }
+        defer { sqlite3_finalize(stmt) }
+        if let lastUpdatedAt { bind(stmt, 1, lastUpdatedAt) } else { sqlite3_bind_null(stmt, 1) }
+        bind(stmt, 2, now.timeIntervalSince1970)
+        if let lastError { bind(stmt, 3, lastError) } else { sqlite3_bind_null(stmt, 3) }
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            self.lastError = String(cString: sqlite3_errmsg(handle))
+            return false
+        }
+        return true
+    }
+
+    /// 原子全量替换：upsert + prune + sync_state 同一个事务。
+    /// 返回 nil 表示任一步失败，旧缓存保持不变。
+    @discardableResult
+    func replaceCloud(_ songs: [CloudSong], lastUpdatedAt: String? = nil) -> CloudReplaceResult? {
+        queue.sync {
+            guard beginTransaction() else { return nil }
+            guard let written = upsertCloudLocked(songs) else {
+                rollbackPreservingError()
+                return nil
+            }
+            guard let pruned = pruneCloudLocked(keeping: Set(songs.map(\.id))) else {
+                rollbackPreservingError()
+                return nil
+            }
+            guard saveSyncStateLocked(lastUpdatedAt: lastUpdatedAt, lastError: nil) else {
+                rollbackPreservingError()
+                return nil
+            }
+            guard commitTransaction() else { return nil }
+            return CloudReplaceResult(written: written, pruned: pruned, cachedCount: songs.count)
+        }
+    }
+
     /// 增量写入（按 id upsert）。
     @discardableResult
     func upsertCloud(_ songs: [CloudSong]) -> Int {
         guard !songs.isEmpty else { return 0 }
         return queue.sync {
-            execute("BEGIN IMMEDIATE;")
-            let sql = """
-            INSERT INTO cloud_keys (id, song_key, song_name, artist, key_root, scale, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
-                song_key=excluded.song_key, song_name=excluded.song_name,
-                artist=excluded.artist, key_root=excluded.key_root,
-                scale=excluded.scale, updated_at=excluded.updated_at;
-            """
-            var written = 0
-            for song in songs {
-                guard let stmt = prepare(sql) else { continue }
-                bind(stmt, 1, song.id)
-                bind(stmt, 2, song.songKey)
-                bind(stmt, 3, song.songName)
-                bind(stmt, 4, song.artist)
-                bind(stmt, 5, song.key.root.rawValue)
-                bind(stmt, 6, song.key.mode.rawValue)
-                bind(stmt, 7, song.updatedAt)
-                if sqlite3_step(stmt) == SQLITE_DONE { written += 1 }
-                sqlite3_finalize(stmt)
+            guard beginTransaction() else { return 0 }
+            guard let written = upsertCloudLocked(songs) else {
+                rollbackPreservingError()
+                return 0
             }
-            execute("COMMIT;")
+            guard commitTransaction() else { return 0 }
             return written
         }
     }
@@ -266,26 +387,12 @@ final class KeyDatabase {
     @discardableResult
     func pruneCloud(keeping ids: Set<String>) -> Int {
         queue.sync {
-            var stale: [String] = []
-            if let stmt = prepare("SELECT id FROM cloud_keys;") {
-                while sqlite3_step(stmt) == SQLITE_ROW {
-                    let id = text(stmt, 0)
-                    if !ids.contains(id) { stale.append(id) }
-                }
-                sqlite3_finalize(stmt)
+            guard beginTransaction() else { return 0 }
+            guard let removed = pruneCloudLocked(keeping: ids) else {
+                rollbackPreservingError()
+                return 0
             }
-            guard !stale.isEmpty else { return 0 }
-
-            execute("BEGIN IMMEDIATE;")
-            var removed = 0
-            let sql = "DELETE FROM cloud_keys WHERE id = ?;"
-            for id in stale {
-                guard let stmt = prepare(sql) else { continue }
-                bind(stmt, 1, id)
-                if sqlite3_step(stmt) == SQLITE_DONE { removed += 1 }
-                sqlite3_finalize(stmt)
-            }
-            execute("COMMIT;")
+            guard commitTransaction() else { return 0 }
             return removed
         }
     }
@@ -309,17 +416,21 @@ final class KeyDatabase {
         queue.sync {
             let sql = """
             SELECT id, song_key, song_name, artist, key_root, scale, updated_at
-            FROM cloud_keys WHERE song_key = ? LIMIT 1;
+            FROM cloud_keys WHERE song_key = ?
+            ORDER BY updated_at DESC, id ASC;
             """
             guard let stmt = prepare(sql) else { return nil }
             defer { sqlite3_finalize(stmt) }
             bind(stmt, 1, songKey)
-            guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
-            return rowToCloud(stmt)
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                if let song = rowToCloud(stmt) { return song }
+            }
+            return nil
         }
     }
 
-    /// 编辑距离模糊匹配。候选集限制在缓存内，几万行也只是毫秒级。
+    /// 编辑距离模糊匹配。先做长度差预过滤，减少 Levenshtein 调用；
+    /// 同距离时按更新时间、id 确定性排序。
     func fuzzyCloud(songKey: String, alternate: String? = nil,
                     title: String, artist: String) -> CloudMatch? {
         let keys = [songKey, alternate].compactMap { $0 }.filter { !$0.isEmpty }
@@ -332,16 +443,17 @@ final class KeyDatabase {
             defer { sqlite3_finalize(stmt) }
             var best: (CloudSong, Int)?
             while sqlite3_step(stmt) == SQLITE_ROW {
-                let song = rowToCloud(stmt)
-                guard !song.songKey.isEmpty else { continue }
+                guard let song = rowToCloud(stmt), !song.songKey.isEmpty else { continue }
                 var distance = Int.max
                 for candidate in keys {
-                    let d = SongIdentityNormalizer.levenshtein(candidate, song.songKey)
                     let tolerance = SongIdentityNormalizer.fuzzyTolerance(for: candidate.count)
+                    guard abs(candidate.count - song.songKey.count) <= tolerance else { continue }
+                    let d = SongIdentityNormalizer.levenshtein(candidate, song.songKey)
                     if d <= tolerance { distance = min(distance, d) }
                 }
                 guard distance != Int.max else { continue }
-                if best == nil || distance < best!.1 {
+                if best == nil || distance < best!.1 ||
+                    (distance == best!.1 && isBetterCloudTieBreak(song, than: best!.0)) {
                     best = (song, distance)
                 }
             }
@@ -359,9 +471,18 @@ final class KeyDatabase {
             guard let stmt = prepare(sql) else { return [] }
             defer { sqlite3_finalize(stmt) }
             var out: [CloudSong] = []
-            while sqlite3_step(stmt) == SQLITE_ROW { out.append(rowToCloud(stmt)) }
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                if let song = rowToCloud(stmt) { out.append(song) }
+            }
             return out
         }
+    }
+
+    private func isBetterCloudTieBreak(_ candidate: CloudSong, than current: CloudSong) -> Bool {
+        let candidateTime = Double(candidate.updatedAt) ?? 0
+        let currentTime = Double(current.updatedAt) ?? 0
+        if candidateTime != currentTime { return candidateTime > currentTime }
+        return candidate.id < current.id
     }
 
     /// 云端库里本地搜索（管理页用）。
@@ -370,18 +491,29 @@ final class KeyDatabase {
         guard !q.isEmpty else { return allCloud(limit: limit) }
         let normalized = SongIdentityNormalizer.compact(q)
         return queue.sync {
-            let sql = """
+            let normalizedPattern = normalized.isEmpty ? nil : normalized
+            let sql = normalizedPattern == nil ? """
             SELECT id, song_key, song_name, artist, key_root, scale, updated_at
             FROM cloud_keys
-            WHERE song_name LIKE ?1 OR artist LIKE ?1 OR song_key LIKE ?2
+            WHERE instr(lower(song_name), lower(?1)) > 0
+               OR instr(lower(artist), lower(?1)) > 0
+            ORDER BY song_name COLLATE NOCASE LIMIT \(max(1, limit));
+            """ : """
+            SELECT id, song_key, song_name, artist, key_root, scale, updated_at
+            FROM cloud_keys
+            WHERE instr(lower(song_name), lower(?1)) > 0
+               OR instr(lower(artist), lower(?1)) > 0
+               OR instr(lower(song_key), lower(?2)) > 0
             ORDER BY song_name COLLATE NOCASE LIMIT \(max(1, limit));
             """
             guard let stmt = prepare(sql) else { return [] }
             defer { sqlite3_finalize(stmt) }
-            bind(stmt, 1, "%\(q)%")
-            bind(stmt, 2, "%\(normalized)%")
+            bind(stmt, 1, q)
+            if let normalizedPattern { bind(stmt, 2, normalizedPattern) }
             var out: [CloudSong] = []
-            while sqlite3_step(stmt) == SQLITE_ROW { out.append(rowToCloud(stmt)) }
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                if let song = rowToCloud(stmt) { out.append(song) }
+            }
             return out
         }
     }
@@ -390,9 +522,11 @@ final class KeyDatabase {
         queue.sync { count("cloud_keys") }
     }
 
-    private func rowToCloud(_ stmt: OpaquePointer?) -> CloudSong {
-        let root = PitchClass(rawValue: Int(sqlite3_column_int64(stmt, 4))) ?? .A
-        let mode = KeyMode(rawValue: text(stmt, 5)) ?? .major
+    private func rowToCloud(_ stmt: OpaquePointer?) -> CloudSong? {
+        guard sqlite3_column_type(stmt, 4) != SQLITE_NULL,
+              sqlite3_column_type(stmt, 5) != SQLITE_NULL,
+              let root = PitchClass(rawValue: Int(sqlite3_column_int64(stmt, 4))),
+              let mode = KeyMode(rawValue: text(stmt, 5)) else { return nil }
         return CloudSong(id: text(stmt, 0),
                          songName: text(stmt, 2),
                          artist: text(stmt, 3),
@@ -403,7 +537,8 @@ final class KeyDatabase {
 
     // MARK: 第三级：AI 自动缓存
 
-    func saveAuto(_ identity: SongIdentity, key: KeySignature) {
+    @discardableResult
+    func saveAuto(_ identity: SongIdentity, key: KeySignature) -> Bool {
         queue.sync {
             let sql = """
             INSERT INTO auto_keys (song_key, title, artist, key_root, scale, hits, updated_at)
@@ -413,15 +548,19 @@ final class KeyDatabase {
                 key_root=excluded.key_root, scale=excluded.scale,
                 hits=auto_keys.hits + 1, updated_at=excluded.updated_at;
             """
-            guard let stmt = prepare(sql) else { return }
+            guard let stmt = prepare(sql) else { return false }
+            defer { sqlite3_finalize(stmt) }
             bind(stmt, 1, identity.storageKey)
             bind(stmt, 2, identity.title)
             bind(stmt, 3, identity.artist)
             bind(stmt, 4, key.root.rawValue)
             bind(stmt, 5, key.mode.rawValue)
             bind(stmt, 6, Date().timeIntervalSince1970)
-            sqlite3_step(stmt)
-            sqlite3_finalize(stmt)
+            guard sqlite3_step(stmt) == SQLITE_DONE else {
+                lastError = String(cString: sqlite3_errmsg(handle))
+                return false
+            }
+            return true
         }
     }
 
@@ -480,30 +619,10 @@ final class KeyDatabase {
         }
     }
 
-    func saveSyncState(lastUpdatedAt: String?, lastError: String?) {
+    @discardableResult
+    func saveSyncState(lastUpdatedAt: String?, lastError: String?) -> Bool {
         queue.sync {
-            let sql = """
-            UPDATE sync_state SET
-                last_updated_at = COALESCE(?, last_updated_at),
-                last_sync_at = ?,
-                cached_count = (SELECT COUNT(*) FROM cloud_keys),
-                last_error = ?
-            WHERE id = 1;
-            """
-            guard let stmt = prepare(sql) else { return }
-            if let lastUpdatedAt {
-                bind(stmt, 1, lastUpdatedAt)
-            } else {
-                sqlite3_bind_null(stmt, 1)
-            }
-            bind(stmt, 2, Date().timeIntervalSince1970)
-            if let lastError {
-                bind(stmt, 3, lastError)
-            } else {
-                sqlite3_bind_null(stmt, 3)
-            }
-            sqlite3_step(stmt)
-            sqlite3_finalize(stmt)
+            saveSyncStateLocked(lastUpdatedAt: lastUpdatedAt, lastError: lastError)
         }
     }
 

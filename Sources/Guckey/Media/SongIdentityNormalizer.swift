@@ -41,13 +41,20 @@ enum SongIdentityNormalizer {
 
     // MARK: 清洗
 
-    /// 干扰词：只要括号内出现这些词，整个括号段被丢弃。
-    private static let noiseKeywords: [String] = [
+    /// 质量/平台噪声：括号或尾部出现这些词时丢弃，不改变歌曲身份。
+    private static let qualityNoiseKeywords: [String] = [
         "伴奏", "纯音乐", "无人声", "消音", "off vocal", "offvocal", "instrumental", "inst.",
-        "live", "现场", "演唱会", "remix", "mix", "dj", "cover", "翻唱", "翻自",
         "高音质", "无损", "hq", "sq", "hi-res", "hires", "320k", "128k", "flac",
-        "片段", "试听", "铃声", "剪辑", "加速", "降速", "升调", "降调", "女声版", "男声版",
-        "demo", "acoustic", "unplugged", "karaoke", "ktv", "合唱版", "对唱版", "重制", "remaster"
+        "片段", "试听", "铃声", "剪辑", "加速", "降速", "升调", "降调", "女声版", "男声版"
+    ]
+
+    /// 版本语义：必须保留在歌曲身份里。Live/Remix/Cover 等版本经常转调，
+    /// 不能与原版共用 manual/cloud/auto 主键。v1.4.1 起旧版此类归一化键会失效，
+    /// 这是有意修正，不做破坏性数据库迁移。
+    static let versionKeywords: [String] = [
+        "live", "现场", "演唱会", "remix", "mix", "dj", "cover", "翻唱", "翻自",
+        "instrumental", "inst.", "demo", "acoustic", "unplugged", "karaoke", "ktv",
+        "合唱版", "对唱版", "重制", "remaster"
     ]
 
     /// 尾部常见的平台后缀，直接砍掉（不带括号的情况）。
@@ -73,13 +80,12 @@ enum SongIdentityNormalizer {
         var s = preprocess(raw)
         s = stripBracketedNoise(s)
         s = stripTrailingNoise(s)
-        // 多歌手：`周杰伦/费玉清`、`A & B`、`A、B` 统一取第一位，避免键不一致
-        for separator in ["/", "、", "&", "，", ","] {
-            if let range = s.range(of: separator) {
-                let head = String(s[..<range.lowerBound])
-                if !compact(head).isEmpty { s = head }
-                break
-            }
+        // 多歌手：`周杰伦/费玉清`、`A & B`、`A、B` 统一取第一位。
+        // 必须取所有分隔符中最早出现的一个，不能按分隔符种类轮流判断。
+        let separators = ["/", "、", "&", "，", ","]
+        if let range = separators.compactMap({ s.range(of: $0) }).min(by: { $0.lowerBound < $1.lowerBound }) {
+            let head = String(s[..<range.lowerBound])
+            if !compact(head).isEmpty { s = head }
         }
         return compact(s)
     }
@@ -88,7 +94,7 @@ enum SongIdentityNormalizer {
     static func compact(_ raw: String) -> String {
         var out = String.UnicodeScalarView()
         for scalar in raw.lowercased().unicodeScalars {
-            if CharacterSet.alphanumerics.contains(scalar) && scalar.value < 0x10000 {
+            if CharacterSet.alphanumerics.contains(scalar) {
                 // alphanumerics 覆盖中日韩与拉丁字母数字
                 out.append(scalar)
             }
@@ -118,7 +124,7 @@ enum SongIdentityNormalizer {
         return s.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// 去掉带干扰词的括号段；括号内是干净内容（如 `(Live)` 是噪声，`(2003)` 是年份）则保留。
+    /// 去掉质量噪声括号段；版本语义与普通内容一样保留。
     private static func stripBracketedNoise(_ input: String) -> String {
         var s = input
         let pairs: [(open: Character, close: Character)] = [("(", ")"), ("[", "]"), ("\u{2039}", "\u{203A}")]
@@ -134,7 +140,7 @@ enum SongIdentityNormalizer {
                 if ch == pair.close, depth > 0 {
                     depth -= 1
                     if depth == 0 {
-                        if !isNoise(buffer) && !buffer.isEmpty {
+                        if !isQualityNoise(buffer) && !buffer.isEmpty {
                             result += " " + buffer + " "
                         }
                         continue
@@ -157,9 +163,9 @@ enum SongIdentityNormalizer {
         return String(input[input.index(after: open)..<close]).trimmingCharacters(in: .whitespaces)
     }
 
-    private static func isNoise(_ segment: String) -> Bool {
+    private static func isQualityNoise(_ segment: String) -> Bool {
         let lower = segment.lowercased()
-        return noiseKeywords.contains { lower.contains($0) }
+        return qualityNoiseKeywords.contains { lower.contains($0) }
     }
 
     private static func stripTrailingNoise(_ input: String) -> String {
@@ -172,17 +178,17 @@ enum SongIdentityNormalizer {
         return s
     }
 
-    /// `歌名 - Remix` 这类没有括号的尾巴。
+    /// `歌名 - HQ` 这类质量噪声尾巴；Remix/Live 等版本语义保留。
     private static func stripCommonSuffix(_ input: String) -> String {
         var s = input
-        let separators = [" - ", " – ", "- "]
-        for sep in separators {
-            guard let range = s.range(of: sep, options: .backwards) else { continue }
+        while true {
+            guard let range = s.range(of: " - ", options: .backwards) else { break }
             let tail = String(s[range.upperBound...])
-            if isNoise(tail) {
+            if isQualityNoise(tail) {
                 s = String(s[..<range.lowerBound])
+            } else {
+                break
             }
-            break
         }
         return s
     }
@@ -190,7 +196,9 @@ enum SongIdentityNormalizer {
     /// 拆 `歌手 - 歌名` / `歌名 - 歌手`。优先按已知平台名剔除，再按词序猜。
     static func parseRawTitle(_ raw: String) -> (title: String, artist: String) {
         let s = preprocess(raw)
-        let parts = s.split(separator: "-").map { $0.trimmingCharacters(in: .whitespaces) }
+        // 只把带空白的 ` - ` 当分隔符。直接按所有 '-' 切会把 A-Lin、Jay-Z、
+        // 以及本身含连字符的歌名切碎。无空格连字符保守地视为歌名一部分。
+        let parts = s.components(separatedBy: " - ").map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
         // 去掉纯平台名片段
         let cleaned = parts.filter { !isPlatformName($0) }
@@ -233,8 +241,9 @@ enum SongIdentityNormalizer {
 
     /// Levenshtein 编辑距离（滚动数组，O(min(n,m)) 空间）。
     static func levenshtein(_ a: String, _ b: String) -> Int {
-        let x = Array(a)
-        let y = Array(b)
+        var x = Array(a)
+        var y = Array(b)
+        if x.count < y.count { swap(&x, &y) }
         if x.isEmpty { return y.count }
         if y.isEmpty { return x.count }
         var prev = Array(0...y.count)

@@ -818,7 +818,7 @@
       </details>
       <details>
         <summary>宿主收不到 CC 值怎么办？</summary>
-        <div class="ans">先在「MIDI 映射」确认发送通道。默认单通道（1），Studio One 的外部设备里 MIDI 通道也要只勾 1；确认无误仍收不到，再打开 16 通道广播（副作用是 MIDI 学习里会冒出 16 个重复旋钮）。另外每条 CC 默认连发 2 次、间隔 25 ms，对「同值 CC 不响应」的链路更稳。</div>
+        <div class="ans">先在「MIDI 映射」确认 Root/Scale 与强度各自配置的发送通道，并在 Studio One 外部设备里勾选相同通道；通道不同时需分别配置外部设备。确认无误仍收不到，再用「扫动 Root / Scale / 强度旋钮」逐条做 MIDI 学习。每条 CC 默认连发 2 次、间隔 25 ms，对「同值 CC 不响应」的链路更稳。</div>
       </details>
       <details>
         <summary>纯音乐、强打击乐识别不准？</summary>

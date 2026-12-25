@@ -36,6 +36,9 @@ final class MIDIController {
     func start(sourceName: String) {
         guard !isReady else { return }
 
+        // 清理上一次部分初始化留下的资源，避免失败重试时累积 client/port。
+        teardown(notify: false)
+
         var status = MIDIClientCreateWithBlock("Guckey MIDI Client" as CFString, &client) { _ in }
         guard status == noErr else { return fail("MIDIClientCreateWithBlock 失败: \(status)") }
 
@@ -56,17 +59,22 @@ final class MIDIController {
     }
 
     func stop() {
-        guard isReady else { return }
-        sendAllNotesOff(channel: 0)
+        teardown()
+    }
+
+    private func teardown(notify: Bool = true) {
+        let shouldSendPanics = isReady
+        if shouldSendPanics { sendAllNotesOff(channel: 0) }
         if virtualSource != 0 { MIDIEndpointDispose(virtualSource); virtualSource = 0 }
         if outputPort != 0 { MIDIPortDispose(outputPort); outputPort = 0 }
         if client != 0 { MIDIClientDispose(client); client = 0 }
         isReady = false
         state = .idle
-        onStateChange?(.idle)
+        if notify { onStateChange?(.idle) }
     }
 
     private func fail(_ message: String) {
+        teardown(notify: false)
         state = .failed(message)
         onStateChange?(.failed(message))
         onEvent?("⚠️ \(message)")
@@ -96,6 +104,7 @@ final class MIDIController {
         let status = MIDIReceived(virtualSource, &packetList)
         if status != noErr {
             onEvent?("⚠️ MIDIReceived 失败: \(status)")
+            isReady = false
             state = .failed("发送失败 (\(status))")
             onStateChange?(state)
         }

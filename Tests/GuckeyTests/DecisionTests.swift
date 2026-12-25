@@ -5,7 +5,7 @@ import XCTest
 
 final class KeyStabilizerTests: XCTestCase {
 
-    private var base = Date()
+    private var base: TimeInterval = 1_000
 
     private func config() -> StabilizerConfig {
         var c = StabilizerConfig.default
@@ -23,18 +23,18 @@ final class KeyStabilizerTests: XCTestCase {
         s.armSilence(now: base)
         for i in 0..<10 {
             let out = s.push(key: .init(root: .C, mode: .major), confidence: 0.95,
-                             now: base.addingTimeInterval(Double(i) * 0.5))
+                             margin: 0.2, now: base + Double(i) * 0.5)
             if case .accepted = out { return XCTFail("静默期内不应输出") }
         }
-        XCTAssertGreaterThan(s.silenceRemaining, 0)
+        XCTAssertGreaterThan(s.silenceRemaining(now: base + 5), 0)
     }
 
     func testLowConfidenceIsDropped() {
         let s = KeyStabilizer(config: config())
         s.armSilence(seconds: 0, now: base)
-        let out = s.push(key: .init(root: .C, mode: .major), confidence: 0.5, now: base)
+        let out = s.push(key: .init(root: .C, mode: .major), confidence: 0.5, margin: 0.2, now: base)
         if case .accepted = out { XCTFail("相关系数 0.5 低于 0.7 应丢弃") }
-        XCTAssertEqual(s.snapshot.sampleCount, 0)
+        XCTAssertEqual(s.snapshot(now: base).sampleCount, 0)
     }
 
     func testDominantRatioGatesFirstLock() {
@@ -45,17 +45,19 @@ final class KeyStabilizerTests: XCTestCase {
         for i in 0..<12 {
             let key = i % 2 == 0 ? KeySignature(root: .C, mode: .major)
                                  : KeySignature(root: .A, mode: .minor)
-            if case let .accepted(k, _, _) = s.push(key: key, confidence: 0.9,
-                                                    now: base.addingTimeInterval(Double(i))) {
+            if case let .accepted(k, _, _, _) = s.push(key: key, confidence: 0.9,
+                                                       margin: 0.2,
+                                                       now: base + Double(i)) {
                 accepted = k
             }
         }
         XCTAssertNil(accepted, "占比不足时不应锁定")
 
         for i in 12..<20 {
-            if case let .accepted(k, _, _) = s.push(key: .init(root: .C, mode: .major),
-                                                    confidence: 0.9,
-                                                    now: base.addingTimeInterval(Double(i))) {
+            if case let .accepted(k, _, _, _) = s.push(key: .init(root: .C, mode: .major),
+                                                       confidence: 0.9,
+                                                       margin: 0.2,
+                                                       now: base + Double(i)) {
                 accepted = k
                 break
             }
@@ -69,38 +71,41 @@ final class KeyStabilizerTests: XCTestCase {
         var t = 0.0
         // 先用 C major 锁定（首次锁定需要 minSamplesForLock=6 帧）
         for _ in 0..<6 {
-            _ = s.push(key: .init(root: .C, mode: .major), confidence: 0.9, now: base.addingTimeInterval(t))
+            _ = s.push(key: .init(root: .C, mode: .major), confidence: 0.9,
+                       margin: 0.2, now: base + t)
             t += 1
         }
-        XCTAssertEqual(s.snapshot.lockedKey?.displayName, "C Major")
+        XCTAssertEqual(s.snapshot(now: base + t).lockedKey?.displayName, "C Major")
 
         // 切成 G major 但置信度只高一点点：即使保持超过 3 秒也不该切
         var switched: KeySignature?
         for _ in 0..<5 {
-            if case let .accepted(k, _, _) = s.push(key: .init(root: .G, mode: .major),
-                                                   confidence: 0.91,
-                                                   now: base.addingTimeInterval(t)) {
+            if case let .accepted(k, _, _, _) = s.push(key: .init(root: .G, mode: .major),
+                                                       confidence: 0.91,
+                                                       margin: 0.2,
+                                                       now: base + t) {
                 switched = k
                 break
             }
             t += 1
         }
         XCTAssertNil(switched, "置信度优势不足 15% 时不应切换")
-        XCTAssertEqual(s.snapshot.lockedKey?.displayName, "C Major")
+        XCTAssertEqual(s.snapshot(now: base + t).lockedKey?.displayName, "C Major")
 
         // 置信度显著更高 + 保持 3 秒 → 允许切换
         var didSwitch = false
         for _ in 0..<6 {
             if case .accepted = s.push(key: .init(root: .G, mode: .major),
                                        confidence: 0.99,
-                                       now: base.addingTimeInterval(t)) {
+                                       margin: 0.2,
+                                       now: base + t) {
                 didSwitch = true
                 break
             }
             t += 1
         }
         XCTAssertTrue(didSwitch)
-        XCTAssertEqual(s.snapshot.lockedKey?.displayName, "G Major")
+        XCTAssertEqual(s.snapshot(now: base + t).lockedKey?.displayName, "G Major")
     }
 
     func testSnapshotExposesPendingHold() {
@@ -108,15 +113,17 @@ final class KeyStabilizerTests: XCTestCase {
         s.armSilence(seconds: 0, now: base)
         var t = 0.0
         for _ in 0..<6 {
-            _ = s.push(key: .init(root: .C, mode: .major), confidence: 0.9, now: base.addingTimeInterval(t))
+            _ = s.push(key: .init(root: .C, mode: .major), confidence: 0.9,
+                       margin: 0.2, now: base + t)
             t += 1
         }
         // 需要让 D 成为窗口内的多数（但占比仍不到 60%），才会进入迟滞计时
         for _ in 0..<7 {
-            _ = s.push(key: .init(root: .D, mode: .minor), confidence: 1.0, now: base.addingTimeInterval(t))
+            _ = s.push(key: .init(root: .D, mode: .minor), confidence: 1.0,
+                       margin: 0.2, now: base + t)
             t += 1
         }
-        let snap = s.snapshot
+        let snap = s.snapshot(now: base + t)
         XCTAssertEqual(snap.pendingKey?.displayName, "D Minor")
         XCTAssertTrue(snap.isAnalyzing)
     }
@@ -141,7 +148,7 @@ final class KeyDatabaseTests: XCTestCase {
     }
 
     func testManualRoundTripAndUpsert() {
-        let identity = SongIdentity(rawTitle: "晴天 (Live)", rawArtist: "周杰伦")
+        let identity = SongIdentity(rawTitle: "晴天", rawArtist: "周杰伦")
         XCTAssertEqual(identity.storageKey, "周杰伦_晴天")
 
         _ = db.saveManual(identity, key: .init(root: .B, mode: .major))
@@ -252,11 +259,13 @@ final class KeyDecisionEngineTests: XCTestCase {
 
         XCTAssertEqual(results.first?.source, .manual)
         XCTAssertEqual(results.first?.key.displayName, "B Major")
+        XCTAssertEqual(engine.snapshot.result?.key, results.first?.key)
 
         // 一级锁定后，AI 结果必须被完全忽略
         for i in 0..<20 {
             let accepted = engine.ingestAI(.init(root: .D, mode: .minor), confidence: 1.0,
-                                           now: Date().addingTimeInterval(Double(i) * 0.5))
+                                           margin: 0.2,
+                                           now: 1_000 + Double(i) * 0.5)
             XCTAssertFalse(accepted)
         }
         XCTAssertEqual(results.count, 1, "锁定后不应再产生新结果（避免基调 CC 抖动）")
@@ -275,7 +284,9 @@ final class KeyDecisionEngineTests: XCTestCase {
 
         XCTAssertEqual(results.first?.source, .cloud)
         XCTAssertEqual(results.first?.key.displayName, "D Major")
-        XCTAssertFalse(engine.ingestAI(.init(root: .A, mode: .minor), confidence: 1.0))
+        XCTAssertEqual(engine.snapshot.result?.source, .cloud)
+        XCTAssertFalse(engine.ingestAI(.init(root: .A, mode: .minor), confidence: 1.0,
+                                       margin: 0.2, now: 1_000))
     }
 
     func testAIFallbackWhenNoCache() {
@@ -286,11 +297,12 @@ final class KeyDecisionEngineTests: XCTestCase {
         engine.handleTrack(identity)
         XCTAssertTrue(results.isEmpty, "前两级未命中时不立即给结果")
 
-        var now = Date()
+        var now = ProcessInfo.processInfo.systemUptime
         var didLock = false
         for _ in 0..<8 {
-            now = now.addingTimeInterval(0.5)
-            if engine.ingestAI(.init(root: .F, mode: .minor), confidence: 0.9, now: now) {
+            now += 0.5
+            if engine.ingestAI(.init(root: .F, mode: .minor), confidence: 0.9,
+                               margin: 0.2, now: now) {
                 didLock = true
                 break
             }
@@ -298,6 +310,8 @@ final class KeyDecisionEngineTests: XCTestCase {
         XCTAssertTrue(didLock)
         XCTAssertEqual(results.last?.source, .ai)
         XCTAssertEqual(results.last?.key.displayName, "F Minor")
+        XCTAssertEqual(results.last?.margin ?? -1, 0.2, accuracy: 0.001)
+        XCTAssertEqual(results.last?.monotonicTimestamp, now)
         // 稳定结果要沉淀进 auto_keys，下次秒出
         XCTAssertEqual(db.auto(for: identity.storageKey)?.key.displayName, "F Minor")
     }
@@ -312,6 +326,20 @@ final class KeyDecisionEngineTests: XCTestCase {
         XCTAssertEqual(results.first?.key.displayName, "A Major")
         XCTAssertEqual(results.first?.source, .ai)
         XCTAssertTrue((results.first?.detail ?? "").contains("缓存"))
+        XCTAssertTrue(engine.aiCacheLocked)
+        XCTAssertTrue(engine.isLocked)
+        XCTAssertFalse(engine.ingestAI(.init(root: .C, mode: .major), confidence: 1.0,
+                                       margin: 0.2, now: 2_000))
+    }
+
+    func testAIWithoutTrackIsRejected() {
+        let engine = makeEngine()
+        var results: [KeyResult] = []
+        engine.onResult = { results.append($0) }
+        engine.handleTrack(nil)
+        XCTAssertFalse(engine.ingestAI(.init(root: .C, mode: .major), confidence: 0.99,
+                                       margin: 0.2, now: 2_000))
+        XCTAssertTrue(results.isEmpty)
     }
 
     func testManualCorrectionWritesToDatabase() {

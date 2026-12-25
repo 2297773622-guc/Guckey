@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import Security
 
 // MARK: - 设置持久化（UserDefaults + JSON）
 
@@ -153,15 +154,28 @@ final class SettingsStore {
     var cloudConfig: CloudConfig {
         get {
             guard let data = defaults.data(forKey: Key.cloudConfig),
-                  let value = try? decoder.decode(CloudConfig.self, from: data) else {
+                  var value = try? decoder.decode(CloudConfig.self, from: data) else {
+                if let secret = CloudSecretKeychain.read() {
+                    var configured = CloudConfig()
+                    configured.appSecret = secret
+                    return configured.normalized()
+                }
                 return CloudConfig()
+            }
+            if let secret = CloudSecretKeychain.read() {
+                value.appSecret = secret
+            } else if !value.appSecret.isEmpty,
+                      value.appSecret != BuiltinCloud.appSecret {
+                // 旧版本曾把自定义 Secret 明文写进 UserDefaults；读取时迁移到 Keychain。
+                if CloudSecretKeychain.write(value.appSecret) {
+                    sanitizeAndStoreCloudConfig(value)
+                }
             }
             // 空字段回落内置值：用户不需要知道这些参数，也不该因为清空而失联。
             return value.normalized()
         }
         set {
-            guard let data = try? encoder.encode(newValue) else { return }
-            defaults.set(data, forKey: Key.cloudConfig)
+            storeCloudConfig(newValue)
         }
     }
 
@@ -170,15 +184,48 @@ final class SettingsStore {
     var cloudOverrides: CloudConfig {
         get {
             guard let data = defaults.data(forKey: Key.cloudConfig),
-                  let value = try? decoder.decode(CloudConfig.self, from: data) else {
-                return .blank
+                  var value = try? decoder.decode(CloudConfig.self, from: data) else {
+                var blank = CloudConfig.blank
+                blank.appSecret = CloudSecretKeychain.read() ?? ""
+                return blank.strippingBuiltin()
+            }
+            if let secret = CloudSecretKeychain.read() {
+                value.appSecret = secret
+            } else if !value.appSecret.isEmpty,
+                      value.appSecret != BuiltinCloud.appSecret {
+                if CloudSecretKeychain.write(value.appSecret) {
+                    sanitizeAndStoreCloudConfig(value)
+                }
             }
             return value.strippingBuiltin()
         }
         set {
-            guard let data = try? encoder.encode(newValue.strippingBuiltin()) else { return }
-            defaults.set(data, forKey: Key.cloudConfig)
+            storeCloudConfig(newValue.strippingBuiltin())
         }
+    }
+
+    private func storeCloudConfig(_ value: CloudConfig) {
+        let secret = value.appSecret
+        var stored = value
+        if !secret.isEmpty, secret != BuiltinCloud.appSecret {
+            if CloudSecretKeychain.write(secret) {
+                stored.appSecret = ""
+            } else {
+                NSLog("[Guckey] Keychain 写入失败，保留原配置以免丢失凭据")
+            }
+        } else {
+            CloudSecretKeychain.write("")
+            stored.appSecret = ""
+        }
+        guard let data = try? encoder.encode(stored) else { return }
+        defaults.set(data, forKey: Key.cloudConfig)
+    }
+
+    private func sanitizeAndStoreCloudConfig(_ value: CloudConfig) {
+        var stored = value
+        stored.appSecret = ""
+        guard let data = try? encoder.encode(stored) else { return }
+        defaults.set(data, forKey: Key.cloudConfig)
     }
 
     /// 上次探测成功的表名（避免每次同步都重新猜）。
@@ -201,5 +248,50 @@ final class SettingsStore {
             guard let data = try? encoder.encode(newValue) else { return }
             defaults.set(data, forKey: Key.stabilizer)
         }
+    }
+}
+
+private enum CloudSecretKeychain {
+    private static let service = "cn.guckey.app.cloud"
+    private static let account = "feishu.appSecret"
+
+    static func read() -> String? {
+        var query = baseQuery
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        guard status == errSecSuccess,
+              let data = item as? Data,
+              let value = String(data: data, encoding: .utf8) else { return nil }
+        return value
+    }
+
+    @discardableResult
+    static func write(_ value: String) -> Bool {
+        if value.isEmpty {
+            let status = SecItemDelete(baseQuery as CFDictionary)
+            return status == errSecSuccess || status == errSecItemNotFound
+        }
+        let data = Data(value.utf8)
+        var query = baseQuery
+        let update: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        ]
+        let updateStatus = SecItemUpdate(query as CFDictionary, update as CFDictionary)
+        if updateStatus == errSecSuccess { return true }
+        guard updateStatus == errSecItemNotFound else { return false }
+        query[kSecValueData as String] = data
+        query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        return SecItemAdd(query as CFDictionary, nil) == errSecSuccess
+    }
+
+    private static var baseQuery: [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
     }
 }

@@ -13,6 +13,7 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
 
     // MARK: 基调
     @Published var currentKey: KeySignature = .default
+    @Published private(set) var hasCurrentResult = false
     @Published var keySource: KeySource?
     @Published var confidence: Double = 0
     @Published var status: SyncStatus = .detecting
@@ -103,12 +104,15 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
     private let mediaMonitor = MediaMonitor()
     private let decisionEngine: KeyDecisionEngine
     private let syncManager: CloudSyncManager
+    private var currentResult: KeyResult?
 
     private var detector: (any KeyDetectorProtocol)?
     private var heartbeat: Timer?
     private var sweepTimer: Timer?
     private var uiTimer: Timer?
+    private var voxMinusHeartbeat: Timer?
     private var lastIntensitySend = Date.distantPast
+    private var lastHeartbeatForceResend = Date.distantPast
     /// 换歌时置位：下一次基调结果无条件重发 Root + Scale，不做「值没变就跳过」。
     ///
     /// 为什么要这么做：宏旋钮的位置只在收到 CC 时才更新，而 Guckey 看不到宿主里那个旋钮
@@ -169,7 +173,10 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
                 guard let self else { return }
                 switch state {
                 case .connected:
-                    if self.status == .midiError { self.status = .synced }
+                    if self.status == .midiError {
+                        self.status = self.hasCurrentResult ? .synced : .detecting
+                    }
+                    self.reapplyKey()
                 case .failed, .idle:
                     self.status = .midiError
                 }
@@ -193,6 +200,7 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
         sendIntensity(force: true)
         startHeartbeat()
         startUITimer()
+        startVoxMinusHeartbeat()
 
         let cost = (ProcessInfo.processInfo.systemUptime - begin) * 1000
         log(String(format: "子系统已启动：MIDI / 媒体监听 / 音频采集，耗时 %.0f ms", cost))
@@ -207,10 +215,12 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
         heartbeat?.invalidate(); heartbeat = nil
         sweepTimer?.invalidate(); sweepTimer = nil
         uiTimer?.invalidate(); uiTimer = nil
+        voxMinusHeartbeat?.invalidate(); voxMinusHeartbeat = nil
         mediaMonitor.stop()
         detector?.stopDetection()
         macroStrategy.panic()
         midi.stop()
+        clearVoxMinusState()
     }
 
     private func wireDecisionEngine() {
@@ -220,11 +230,20 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
         }
         decisionEngine.onStateChange = { [weak self] snapshot in
             guard let self else { return }
-            self.stabilizerSnapshot = snapshot.stabilizer
-            self.decisionLog = snapshot.lastDecisionLog
-            self.cloudMatch = snapshot.cloudMatch
-            // AI 已锁定后应该常亮；只有「还没锁定」或「正在迟滞等待切换」才脉冲。
-            self.isAnalyzing = snapshot.lockedSource == nil && snapshot.stabilizer.isAnalyzing
+            self.onMain { state in
+                if state.stabilizerSnapshot != snapshot.stabilizer {
+                    state.stabilizerSnapshot = snapshot.stabilizer
+                }
+                if state.decisionLog != snapshot.lastDecisionLog {
+                    state.decisionLog = snapshot.lastDecisionLog
+                }
+                if state.cloudMatch != snapshot.cloudMatch {
+                    state.cloudMatch = snapshot.cloudMatch
+                }
+                // AI 已锁定后应该常亮；只有「还没锁定」或「正在迟滞等待切换」才脉冲。
+                let analyzing = snapshot.lockedSource == nil && snapshot.stabilizer.isAnalyzing
+                if state.isAnalyzing != analyzing { state.isAnalyzing = analyzing }
+            }
         }
         decisionEngine.onLog = { [weak self] message in self?.log(message) }
         decisionEngine.applyStabilizerConfig(stabilizerConfig)
@@ -273,10 +292,13 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
 
     private func startHeartbeat() {
         heartbeat?.invalidate()
-        // 值没变时 refresh() 是空操作，仅用于「DAW 中途重连 / 宏面板重新打开」的兜底重申。
+        // 2 秒检查一次缓存差异；每 15 秒强制重申一次，覆盖 DAW 重连场景。
         heartbeat = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
-            guard let self, !self.isDetectionPaused else { return }
-            self.macroStrategy.refresh()
+            guard let self, !self.isDetectionPaused, self.hasCurrentResult else { return }
+            let now = Date()
+            let force = now.timeIntervalSince(self.lastHeartbeatForceResend) >= 15
+            if force { self.lastHeartbeatForceResend = now }
+            self.macroStrategy.refresh(force: force)
         }
     }
 
@@ -286,7 +308,16 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
         uiTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             guard let self else { return }
             self.decisionEngine.refresh()
-            self.mediaSourceLabel = self.mediaMonitor.lastSource
+            let source = self.mediaMonitor.lastSource
+            if self.mediaSourceLabel != source { self.mediaSourceLabel = source }
+        }
+    }
+
+    private func startVoxMinusHeartbeat() {
+        voxMinusHeartbeat?.invalidate()
+        writeVoxMinusState()
+        voxMinusHeartbeat = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
+            self?.writeVoxMinusState()
         }
     }
 
@@ -295,7 +326,10 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
     private func handleMediaChange(_ identity: SongIdentity?) {
         // 演示模式下由 SimulatedKeyDetector 提供曲目，避免被真实的「无播放」覆盖
         guard !demoMode else { return }
-        if identity != song { forceNextKeySend = true }
+        if identity != song {
+            forceNextKeySend = true
+            clearCurrentResultForRelevel()
+        }
         song = identity
         decisionEngine.handleTrack(identity)
         if identity == nil {
@@ -307,10 +341,16 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
     // MARK: 三级决策结果 → MIDI
 
     private func apply(_ result: KeyResult) {
+        currentResult = result
+        hasCurrentResult = true
         currentKey = result.key
         keySource = result.source
         confidence = result.confidence
         decisionDetail = result.detail ?? result.source.explanation
+        if isDetectionPaused {
+            status = .paused
+            return
+        }
         guard midi.isReady else {
             status = .midiError
             return
@@ -341,9 +381,27 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
 
     /// 强制把当前基调重发一遍（不受「值未变化」抑制）。
     func reapplyKey() {
-        guard midi.isReady, !isDetectionPaused else { return }
+        guard canOutputKey, midi.isReady else { return }
         macroStrategy.resend(key: currentKey, mapping: mapping)
         status = .synced
+    }
+
+    private var canOutputKey: Bool {
+        KeyOutputGate(hasCurrentResult: hasCurrentResult,
+                      isDetectionPaused: isDetectionPaused,
+                      isMIDIReady: midi.isReady,
+                      source: keySource,
+                      silenceRemaining: decisionEngine.snapshot.stabilizer.silenceRemaining,
+                      isAICache: currentResult?.isAICache ?? false).canSendKey
+    }
+
+    private func clearCurrentResultForRelevel() {
+        currentResult = nil
+        hasCurrentResult = false
+        keySource = nil
+        confidence = 0
+        isAnalyzing = false
+        decisionDetail = ""
     }
 
     /// 手动更正统一入口：写 SQLite（第一级）+ 立即同步。
@@ -363,6 +421,7 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
         db.removeManual(songKey: record.songKey)
         refreshLocalStores()
         if song?.storageKey == record.songKey {
+            clearCurrentResultForRelevel()
             decisionEngine.relevelAfterManualRemoval()
         }
     }
@@ -374,6 +433,10 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
         await MainActor.run {
             syncState = syncManager.state
             refreshLocalStores()
+            if syncManager.state.lastError == nil, let song, !demoMode {
+                clearCurrentResultForRelevel()
+                decisionEngine.handleTrack(song)
+            }
         }
     }
 
@@ -439,8 +502,7 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
         settings.stabilizerConfig = config
         decisionEngine.applyStabilizerConfig(config)
         if let engine = detector as? KeyDetectionEngine {
-            engine.bandLowHz = config.bandLowHz
-            engine.bandHighHz = config.bandHighHz
+            engine.setBandRange(low: config.bandLowHz, high: config.bandHighHz)
         }
         stabilizerSnapshot = decisionEngine.snapshot.stabilizer
     }
@@ -457,7 +519,7 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
         transform(&mapping.macro)
         settings.mapping = mapping
         objectWillChange.send()
-        if resend { macroStrategy.resend(key: currentKey, mapping: mapping) }
+        if resend, canOutputKey { macroStrategy.resend(key: currentKey, mapping: mapping) }
     }
 
     var rootCCValue: Int { KeyMIDIMapper.macroRootValue(for: currentKey, config: mapping.macro) }
@@ -528,7 +590,7 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
         objectWillChange.send()
         macroStrategy.sendRaw(role: .root, value: next, mapping: mapping)
         lastCalibrationValue = "\(root.symbol) → CC#\(mapping.macro.rootCC) = \(next)"
-        if currentKey.root == root {
+        if currentKey.root == root, canOutputKey {
             macroStrategy.resend(key: currentKey, mapping: mapping)
         }
     }
@@ -561,7 +623,7 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
         let value = major ? cfg.majorValue : cfg.minorValue
         macroStrategy.sendRaw(role: .scale, value: value, mapping: mapping)
         lastCalibrationValue = "\(major ? "Major" : "Minor") → CC#\(cfg.scaleCC) = \(value)"
-        if (currentKey.mode == .major) == major {
+        if (currentKey.mode == .major) == major, canOutputKey {
             macroStrategy.resend(key: currentKey, mapping: mapping)
         }
     }
@@ -679,8 +741,10 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
         if isDetectionPaused {
             detector?.pauseDetection()
             macroStrategy.panic()
+            isAnalyzing = false
             status = .paused
         } else {
+            clearCurrentResultForRelevel()
             detector?.resumeDetection()
             status = .detecting
             mediaMonitor.refreshNow()
@@ -693,7 +757,7 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
         let all = DetectionMode.allCases
         let next = all[((all.firstIndex(of: detectionMode) ?? 0) + 1) % all.count]
         detectionMode = next
-        status = .detecting
+        if !isDetectionPaused { status = .detecting }
         log("检测模式切换为 \(next.label)")
     }
 
@@ -725,12 +789,30 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
         log(voxMinusEnabled ? "伴奏消音已开启" : "伴奏消音已关闭（宿主内插件同步旁路）")
     }
 
-    /// 把当前状态落到文件，插件端 100 ms 内跟随。
-    func writeVoxMinusState() {
+    /// 把当前状态落到文件，插件端 100 ms 内跟随；5 秒心跳用于识别 App 是否仍存活。
+    @discardableResult
+    func writeVoxMinusState() -> Bool {
+        guard let url = Self.voxMinusStateURL else { return false }
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+                                                    withIntermediateDirectories: true)
+            try Data((voxMinusEnabled ? "1" : "0").utf8).write(to: url, options: .atomic)
+            return true
+        } catch {
+            NSLog("[Guckey] 写入 VoxMinus 状态失败：%@", error.localizedDescription)
+            return false
+        }
+    }
+
+    private func clearVoxMinusState() {
         guard let url = Self.voxMinusStateURL else { return }
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
-                                                 withIntermediateDirectories: true)
-        try? Data((voxMinusEnabled ? "1" : "0").utf8).write(to: url, options: .atomic)
+        do {
+            if FileManager.default.fileExists(atPath: url.path) {
+                try FileManager.default.removeItem(at: url)
+            }
+        } catch {
+            NSLog("[Guckey] 清理 VoxMinus 状态失败：%@", error.localizedDescription)
+        }
     }
 
     func refreshLocalStores() {
@@ -769,21 +851,29 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
     }
 
     private static func timeString() -> String {
+        Self.logFormatter.string(from: Date())
+    }
+
+    private static let logFormatter: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "HH:mm:ss"
-        return f.string(from: Date())
-    }
+        return f
+    }()
 
     // MARK: - KeyDetectorDelegate（引擎保证主线程回调）
 
     func keyDetector(_ detector: any KeyDetectorProtocol, didProduce result: KeyResult) {
         guard !isDetectionPaused else { return }
-        decisionEngine.ingestAI(result.key, confidence: result.confidence)
+        decisionEngine.ingestAI(result.key,
+                                confidence: result.confidence,
+                                margin: result.margin,
+                                now: result.monotonicTimestamp)
     }
 
     func keyDetector(_ detector: any KeyDetectorProtocol, didUpdateIdentity song: SongIdentity) {
         // 演示模式：由模拟检测器提供曲目
         guard demoMode else { return }
+        clearCurrentResultForRelevel()
         self.song = song
         decisionEngine.handleTrack(song)
     }
@@ -791,11 +881,11 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
     func keyDetector(_ detector: any KeyDetectorProtocol, didChangeState state: DetectorState) {
         switch state {
         case .running:
-            if status != .synced { status = .detecting }
+            if status != .synced, status != .midiError { status = .detecting }
         case .paused:
             status = .paused
         case .failed:
-            status = .detecting
+            if status != .midiError { status = .detecting }
         case .idle, .starting:
             break
         }

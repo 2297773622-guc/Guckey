@@ -88,6 +88,10 @@ struct StabilizerView: View {
                           note: "某调性在窗口内占比超过此值才允许输出（默认 60%）")
                 sliderRow("置信度下限", value: $draft.minConfidence, range: 0.3...0.95, step: 0.05, unit: "",
                           note: "Krumhansl 相关系数低于此值的单帧直接丢弃（默认 0.70）")
+                sliderRow("最小证据时长", value: $draft.minEvidenceSeconds, range: 0.5...10, step: 0.5, unit: "s",
+                          note: "首次锁定至少需要的真实音频证据时长，避免短 burst 抢锁（默认 2s）")
+                sliderRow("最小调性边际", value: $draft.minMargin, range: 0...0.5, step: 0.01, unit: "",
+                          note: "最佳调与次优调的最小相关性差异；低于此值视为歧义（默认 0.10）")
                 HStack(spacing: 8) {
                     Text("首次锁定的最少样本数").font(.caption)
                     Spacer()
@@ -106,8 +110,8 @@ struct StabilizerView: View {
             VStack(alignment: .leading, spacing: 10) {
                 sliderRow("保持时长", value: $draft.switchHoldSeconds, range: 1...10, step: 0.5, unit: "s",
                           note: "新调性必须连续保持这么久才允许切换（默认 3s）")
-                sliderRow("置信度优势", value: $draft.switchConfidenceMargin, range: 0...0.5, step: 0.01, unit: "",
-                          note: "新调性置信度需高出当前调性这个比例（默认 0.15 = 15%）")
+                sliderRow("剩余置信量优势", value: $draft.switchConfidenceMargin, range: 0...0.5, step: 0.01, unit: "",
+                          note: "按剩余置信空间折算：当前 0.90、优势 0.15 时需达到 0.915，而不是 1.035")
                 sliderRow("启动静默", value: $draft.startupSilenceSeconds, range: 0...15, step: 1, unit: "s",
                           note: "切歌后这段时间内不发送任何基调 CC（默认 6s）")
             }
@@ -165,9 +169,7 @@ struct StabilizerView: View {
             HStack {
                 Text(title).font(.caption)
                 Spacer()
-                Text(unit.isEmpty && step < 1
-                     ? String(format: "%.2f", value.wrappedValue)
-                     : "\(Int(value.wrappedValue))\(unit)")
+                Text((step < 1 ? String(format: "%.2f", value.wrappedValue) : "\(Int(value.wrappedValue))") + unit)
                     .font(.caption.monospacedDigit())
                     .foregroundColor(.secondary)
             }

@@ -26,9 +26,10 @@ if [ ! -d "$BUILT" ]; then
 fi
 echo "    产物：$BUILT"
 
-if [ "$(uname -m)" = "arm64" ]; then
-    lipo -info "$BUILT/Contents/MacOS/$(basename "$VST3_NAME" .vst3)" 2>/dev/null || true
-fi
+BINARY="$BUILT/Contents/MacOS/$(basename "$VST3_NAME" .vst3)"
+lipo "$BINARY" -verify_arch arm64 x86_64
+codesign --force --deep --sign - "$BUILT"
+codesign --verify --deep --strict "$BUILT"
 
 if [ "${1:-}" = "--no-install" ]; then
     echo "==> 3/3 跳过安装"
@@ -39,11 +40,13 @@ echo "==> 3/3 安装"
 mkdir -p "$USER_VST3"
 rm -rf "$USER_VST3/$VST3_NAME"
 cp -R "$BUILT" "$USER_VST3/$VST3_NAME"
+codesign --verify --deep --strict "$USER_VST3/$VST3_NAME"
 echo "    → $USER_VST3/$VST3_NAME"
 
 mkdir -p "$BUNDLE_VST3"
 rm -rf "$BUNDLE_VST3/$VST3_NAME"
 cp -R "$BUILT" "$BUNDLE_VST3/$VST3_NAME"
+codesign --verify --deep --strict "$BUNDLE_VST3/$VST3_NAME"
 echo "    → $BUNDLE_VST3/$VST3_NAME"
 
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$BUILT/Contents/Info.plist")"
