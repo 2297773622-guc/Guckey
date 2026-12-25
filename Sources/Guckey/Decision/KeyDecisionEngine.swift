@@ -15,7 +15,7 @@ import Foundation
 /// - 一级 / 二级命中后 `lockedSource != nil`，此后 AI 结果一律丢弃。
 /// - AI 自动缓存命中后由 `aiCacheLocked` 锁定，直到切歌重新评估。
 /// - 切歌时重置静默计时，静默期内不产出结果。
-/// - 没有曲目信息时不采纳 AI。
+/// - 没有曲目信息时 AI 仍可输出基调（只是不写入自动缓存）。
 /// - AI 结果稳定后才写入 `auto_keys`，且永远不覆盖 manual / cloud。
 final class KeyDecisionEngine {
 
@@ -87,7 +87,7 @@ final class KeyDecisionEngine {
         stabilizer.armSilence()
 
         guard let identity else {
-            lastDecisionLog = "没有可识别的歌曲：AI 只在有曲目信息时才会锁定基调"
+            lastDecisionLog = "没有可识别的歌曲标识：AI 仍会按音频分析输出基调（不写自动缓存）"
             notify()
             return
         }
@@ -118,8 +118,7 @@ final class KeyDecisionEngine {
         // 第三级备选：AI 自动缓存（同一首歌之前算过）
         if let cached = db.auto(for: identity.storageKey) {
             let result = KeyResult(key: cached.key, confidence: 0.9, source: .ai,
-                                   detail: "AI 自动缓存（命中 \(cached.hits) 次）",
-                                   isAICache: true)
+                                   detail: "AI 自动缓存（命中 \(cached.hits) 次）")
             aiCacheLocked = true
             lockedSource = .ai
             stabilizer.unlock()
@@ -142,8 +141,8 @@ final class KeyDecisionEngine {
                   confidence: Double,
                   margin: Double? = nil,
                   now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
-        // 没有曲目信息时不采纳 AI；一 / 二级或 AI 缓存锁定后也直接丢弃。
-        guard track != nil, lockedSource == nil, !aiCacheLocked else { return false }
+        // 一 / 二级或 AI 缓存锁定后直接丢弃；没有曲目信息也照常采纳实时音频分析。
+        guard lockedSource == nil, !aiCacheLocked else { return false }
 
         switch stabilizer.push(key: key, confidence: confidence, margin: margin, now: now) {
         case .none:

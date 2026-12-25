@@ -77,16 +77,8 @@ private struct OverviewTab: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("当前基调").font(.caption).foregroundColor(.secondary)
                     HStack(spacing: 10) {
-                        if appState.hasCurrentResult {
-                            KeyPickerButton(fontSize: 34)
-                        } else {
-                            Text("—")
-                                .font(.system(size: 34, weight: .bold, design: .rounded))
-                                .foregroundColor(.secondary)
-                        }
-                        SourceBadge(source: appState.keySource,
-                                    analyzing: appState.isAnalyzing,
-                                    hasCurrentResult: appState.hasCurrentResult)
+                        KeyPickerButton(fontSize: 34)
+                        SourceBadge(source: appState.keySource, analyzing: appState.isAnalyzing)
                     }
                 }
                 Spacer()
@@ -95,13 +87,13 @@ private struct OverviewTab: View {
                         Circle().fill(statusColor).frame(width: 8, height: 8)
                         Text(appState.status.label).font(.caption)
                     }
-                    Text(appState.hasCurrentResult ? "置信度 \(Int(appState.confidence * 100))%" : "置信度 —")
+                    Text("置信度 \(Int(appState.confidence * 100))%")
                         .font(.caption.monospacedDigit())
                         .foregroundColor(.secondary)
                 }
             }
 
-            ProgressView(value: appState.hasCurrentResult ? min(1, max(0, appState.confidence)) : 0, total: 1)
+            ProgressView(value: min(1, max(0, appState.confidence)), total: 1)
                 .accentColor(KeySourceStyle.color(appState.keySource))
 
             HStack(spacing: 6) {
@@ -267,14 +259,13 @@ private struct OverviewTab: View {
 struct SourceBadge: View {
     let source: KeySource?
     let analyzing: Bool
-    let hasCurrentResult: Bool
 
     @State private var pulse = false
 
     var body: some View {
         HStack(spacing: 5) {
             ZStack {
-                if analyzing && hasCurrentResult {
+                if analyzing {
                     Circle()
                         .stroke(KeySourceStyle.color(source).opacity(0.6), lineWidth: 1.5)
                         .frame(width: 14, height: 14)
@@ -290,12 +281,12 @@ struct SourceBadge: View {
             .onAppear { pulse = true }
             .onChange(of: analyzing) { newValue in pulse = newValue }
 
-            Text(!hasCurrentResult ? "等待" : (analyzing && source == .ai ? "AI 分析中" : KeySourceStyle.label(source)))
+            Text(analyzing && source == .ai ? "AI 分析中" : KeySourceStyle.label(source))
                 .font(.system(size: 10, weight: .semibold))
-                .foregroundColor(hasCurrentResult ? KeySourceStyle.color(source) : .gray)
+                .foregroundColor(KeySourceStyle.color(source))
         }
         .padding(.horizontal, 7)
         .padding(.vertical, 3)
-        .background(Capsule().fill((hasCurrentResult ? KeySourceStyle.color(source) : .gray).opacity(0.14)))
+        .background(Capsule().fill(KeySourceStyle.color(source).opacity(0.14)))
     }
 }

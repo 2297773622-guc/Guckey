@@ -3,21 +3,22 @@ import XCTest
 
 final class SongIdentityRobustnessTests: XCTestCase {
 
-    func testLiveVersionKeepsSeparateIdentity() {
+    /// 沿用旧版语义：Live / Remix / Cover 等版本后缀归并到原版键。
+    func testLiveVersionMergesIntoOriginalKey() {
         let studio = SongIdentityNormalizer.key(title: "晴天", artist: "周杰伦")
         let live = SongIdentityNormalizer.key(title: "晴天 (Live)", artist: "周杰伦")
-        XCTAssertNotEqual(studio, live)
-        XCTAssertTrue(live.contains("live"))
+        XCTAssertEqual(studio, live)
+        XCTAssertFalse(live.contains("live"))
     }
 
-    func testRemixAndCoverAreNotStripped() {
+    func testRemixAndCoverMergeIntoOriginalKey() {
         let original = SongIdentityNormalizer.key(title: "晴天", artist: "周杰伦")
         let remix = SongIdentityNormalizer.key(title: "晴天 - Remix", artist: "周杰伦")
         let cover = SongIdentityNormalizer.key(title: "晴天 (Cover)", artist: "周杰伦")
-        XCTAssertNotEqual(original, remix)
-        XCTAssertNotEqual(original, cover)
-        XCTAssertTrue(remix.contains("remix"))
-        XCTAssertTrue(cover.contains("cover"))
+        XCTAssertEqual(original, remix)
+        XCTAssertEqual(original, cover)
+        XCTAssertFalse(remix.contains("remix"))
+        XCTAssertFalse(cover.contains("cover"))
     }
 
     func testQualityNoiseStillStripped() {

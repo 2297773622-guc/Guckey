@@ -348,8 +348,6 @@ struct KeyResult: Codable {
     var margin: Double?
     /// 音频分析时的单调时钟时间，避免主线程拥堵扭曲稳定化窗口。
     var monotonicTimestamp: TimeInterval
-    /// AI 自动缓存可以绕过实时分析的切歌静默期。
-    var isAICache: Bool = false
 
     init(key: KeySignature,
          confidence: Double,
@@ -357,8 +355,7 @@ struct KeyResult: Codable {
          source: KeySource,
          detail: String? = nil,
          margin: Double? = nil,
-         monotonicTimestamp: TimeInterval = ProcessInfo.processInfo.systemUptime,
-         isAICache: Bool = false) {
+         monotonicTimestamp: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         self.key = key
         self.confidence = confidence
         self.timestamp = timestamp
@@ -366,13 +363,12 @@ struct KeyResult: Codable {
         self.detail = detail
         self.margin = margin
         self.monotonicTimestamp = monotonicTimestamp
-        self.isAICache = isAICache
     }
 }
 
 extension KeyResult {
     enum CodingKeys: String, CodingKey {
-        case key, confidence, timestamp, source, detail, margin, monotonicTimestamp, isAICache
+        case key, confidence, timestamp, source, detail, margin, monotonicTimestamp
     }
 
     init(from decoder: Decoder) throws {
@@ -385,7 +381,6 @@ extension KeyResult {
         margin = try c.decodeIfPresent(Double.self, forKey: .margin)
         monotonicTimestamp = try c.decodeIfPresent(TimeInterval.self, forKey: .monotonicTimestamp)
             ?? ProcessInfo.processInfo.systemUptime
-        isAICache = try c.decodeIfPresent(Bool.self, forKey: .isAICache) ?? false
     }
 }
 

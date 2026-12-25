@@ -32,14 +32,14 @@ struct MacroControlView: View {
                 .font(.caption).foregroundColor(.secondary)
 
             HStack(alignment: .firstTextBaseline, spacing: 14) {
-                Text(appState.hasCurrentResult ? appState.currentKey.displayName : "—")
+                Text(appState.currentKey.displayName)
                     .font(.system(size: 34, weight: .bold, design: .rounded))
                 Spacer()
                 HStack(spacing: 6) {
                     Circle().fill(statusColor)
                         .frame(width: 8, height: 8)
                     Text(appState.status.label).font(.caption)
-                    Text(appState.hasCurrentResult ? "置信度 \(Int(appState.confidence * 100))%" : "置信度 —")
+                    Text("置信度 \(Int(appState.confidence * 100))%")
                         .font(.caption.monospacedDigit())
                         .foregroundColor(.secondary)
                 }
@@ -53,12 +53,12 @@ struct MacroControlView: View {
         GroupBox(label: Label("正在发送", systemImage: "dial.min")) {
             HStack(spacing: 12) {
                 valueTile(title: "Root",
-                          value: appState.hasCurrentResult ? "\(appState.rootCCValue)" : "—",
-                          detail: appState.hasCurrentResult ? "\(rootCCList) · \(appState.currentKey.root.symbol)" : "\(rootCCList) · 等待结果")
+                          value: appState.rootCCValue,
+                          detail: "\(rootCCList) · \(appState.currentKey.root.symbol)")
                 if appState.mapping.macro.sendScale {
                     valueTile(title: "Scale",
-                              value: appState.hasCurrentResult ? "\(appState.scaleCCValue)" : "—",
-                              detail: appState.hasCurrentResult ? "\(scaleCCList) · \(appState.currentKey.mode.chinese)" : "\(scaleCCList) · 等待结果")
+                              value: appState.scaleCCValue,
+                              detail: "\(scaleCCList) · \(appState.currentKey.mode.chinese)")
                 }
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Root/Scale 通道").font(.caption2).foregroundColor(.secondary)
@@ -93,10 +93,10 @@ struct MacroControlView: View {
         }
     }
 
-    private func valueTile(title: String, value: String, detail: String) -> some View {
+    private func valueTile(title: String, value: Int, detail: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title).font(.caption2).foregroundColor(.secondary)
-                Text(value)
+            Text("\(value)")
                 .font(.system(size: 28, weight: .bold, design: .monospaced))
                 .foregroundColor(.cyan)
             Text(detail).font(.caption2).foregroundColor(.secondary)

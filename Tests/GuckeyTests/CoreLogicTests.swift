@@ -117,9 +117,12 @@ final class CoreLogicTests: XCTestCase {
 
     // MARK: 歌曲标识归一化
 
-    func testNormalizerStripsQualityNoiseSuffixes() {
+    func testNormalizerStripsNoiseSuffixes() {
         let variants = [
             ("晴天 (伴奏)", "周杰伦"),
+            ("晴天【Live】", "周杰伦"),
+            ("晴天 - Remix", "周杰伦"),
+            ("晴天 (Cover)", "周杰伦"),
             ("晴天（高音质）", "周杰伦"),
             ("晴天 (HQ) (FLAC)", "周杰伦"),
             ("晴天", "周杰伦")
@@ -170,7 +173,7 @@ final class CoreLogicTests: XCTestCase {
 
     /// 加上 rawArtist 前后，主键必须一模一样（防回归）。
     func testRawFieldsDoNotAffectStorageKey() {
-        let withRaw = SongIdentity(rawTitle: "晴天 (HQ)", rawArtist: "周杰伦")
+        let withRaw = SongIdentity(rawTitle: "晴天 (Live)", rawArtist: "周杰伦")
         let withoutRaw = SongIdentity(title: "晴天", artist: "周杰伦")
         XCTAssertEqual(withRaw.storageKey, withoutRaw.storageKey)
         XCTAssertEqual(withRaw.alternateStorageKey, withoutRaw.alternateStorageKey)

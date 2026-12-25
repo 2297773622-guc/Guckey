@@ -148,7 +148,7 @@ final class KeyDatabaseTests: XCTestCase {
     }
 
     func testManualRoundTripAndUpsert() {
-        let identity = SongIdentity(rawTitle: "晴天", rawArtist: "周杰伦")
+        let identity = SongIdentity(rawTitle: "晴天 (Live)", rawArtist: "周杰伦")
         XCTAssertEqual(identity.storageKey, "周杰伦_晴天")
 
         _ = db.saveManual(identity, key: .init(root: .B, mode: .major))
@@ -332,14 +332,26 @@ final class KeyDecisionEngineTests: XCTestCase {
                                        margin: 0.2, now: 2_000))
     }
 
-    func testAIWithoutTrackIsRejected() {
+    /// v1.4.2 起恢复：没有曲目信息时，实时 AI 分析结果仍可锁定并输出
+    /// （本地音频 / 无元数据音源也能驱动修音插件），只是不写入 auto_keys。
+    func testAIStillLocksWithoutTrackInfo() {
         let engine = makeEngine()
         var results: [KeyResult] = []
         engine.onResult = { results.append($0) }
+        let base = ProcessInfo.processInfo.systemUptime
         engine.handleTrack(nil)
-        XCTAssertFalse(engine.ingestAI(.init(root: .C, mode: .major), confidence: 0.99,
-                                       margin: 0.2, now: 2_000))
-        XCTAssertTrue(results.isEmpty)
+        var didLock = false
+        for index in 0..<10 {
+            let now = base + 0.1 + Double(index) * 0.5
+            if engine.ingestAI(.init(root: .C, mode: .major), confidence: 0.95,
+                               margin: 0.2, now: now) {
+                didLock = true
+                break
+            }
+        }
+        XCTAssertTrue(didLock)
+        XCTAssertEqual(results.last?.source, .ai)
+        XCTAssertEqual(results.last?.key.displayName, "C Major")
     }
 
     func testManualCorrectionWritesToDatabase() {

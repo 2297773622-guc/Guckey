@@ -7,7 +7,7 @@
 
 > 本仓库包含 Guckey 主程序，以及 `docs/` 下的产品页面（GitHub Pages 发布源）。云端曲库的写入工具与服务端凭据不在其中。
 
-> **当前开发版本：v1.4.1 Beta 1（build 18）**。本版聚焦输出门禁、MIDI 连发可靠性、检测并发、媒体/云端稳定性、VoxMinus 活性与 universal 发布流程。
+> **当前版本：v1.4.2（build 19）**。在 v1.4.0 基础上合入 v1.4.1 Beta 1 中经过评估的可靠性修复（检测并发、稳定化、MIDI 连发、媒体/云端健壮性、VoxMinus 活性与发布校验），但**不采用** Beta 的「无结果输出门禁」和「Live/Remix/Cover 拆分版本键」两项行为改动。
 
 ---
 
@@ -283,8 +283,8 @@ Studio One 的外部设备 / Control Link 按 **CC 编号** 学习，同一组 C
 不在列表里的插件选「自定义」（列表最后一项），手动填总数（默认按第 2 / 第 3 段）。Auto-Tune Pro 11 与 Auto-Tune (2026) 的调式列表结构完全相同（15 项，Major 第 2 / Minor 第 3）。
 
 - 始终**单通道**发送（默认通道 1，可在映射里改）；不做多通道广播。
-- 每条 CC 默认连发 2 次（间隔 25 ms），对「同值 CC 不响应」的链路更稳。
-- 心跳每 2 秒一次，值未变化时默认是空操作；「重申当前基调」走强制路径，会取消尚未执行的旧补发批次并重发当前值。
+- 每条 CC 默认连发 2 次（间隔 25 ms），对「同值 CC 不响应」的链路更稳；新调性、重申、暂停或扫动都会取消尚未执行的旧补发批次，避免旧值覆盖新值。
+- 心跳每 2 秒检查一次，值未变化时默认是空操作；每 15 秒强制重申一次当前值（DAW 重连时自动接回）；「重申当前基调」走强制路径，会取消旧补发并重发当前值。
 
 ### Studio One 配置（一次性）
 
@@ -305,14 +305,15 @@ Studio One 的外部设备 / Control Link 按 **CC 编号** 学习，同一组 C
 
 ```bash
 swift build --disable-sandbox                 # Debug
-swift test  --disable-sandbox                 # 单元测试（1.4.1 Beta 1：164 项）
+swift test  --disable-sandbox                 # 单元测试（159 项）
 ./Scripts/build_adapter.sh                    # 编译 MediaRemote 适配器（首次打包前跑一次）
-BETA_SUFFIX=beta.1 ./Scripts/package_dmg.sh   # Guckey-1.4.1-beta.1.dmg（开发签名，未公证）
+./Scripts/package_dmg.sh                      # 产出 Guckey-<version>.dmg（开发签名，未公证）
+BETA_SUFFIX=beta.1 ./Scripts/package_dmg.sh   # 可选：输出带 -beta.1 后缀的测试包
 open "../Guckey-<version>.dmg"
 ```
 
 - `--disable-sandbox`：SwiftPM 生成 manifest 时偶发 `sandbox_apply` 失败，与本工程代码无关。
-- 打包脚本从 `Resources/Info.plist` 读版本号；`BETA_SUFFIX=beta.1` 产出 `Guckey-1.4.1-beta.1.dmg`。主 App、VoxMinus、MediaRemote adapter 都会做 universal 架构与签名校验。
+- 打包脚本从 `Resources/Info.plist` 读版本号，产出 `Guckey-<version>.dmg`（v1.4.2 即 `Guckey-1.4.2.dmg`）；`BETA_SUFFIX=beta.1` 可加测试后缀。主 App、VoxMinus、MediaRemote adapter 都会做 universal 架构与签名校验。
 - 公开发布使用 `RELEASE_MODE=1 HARDENED_RUNTIME=1 SIGN_IDENTITY="Developer ID Application: …"`，并提供 `NOTARYTOOL_PROFILE` 或 Apple ID 应用专用密码；release 模式缺证书/公证条件会直接失败，不会静默降级。
 - `build_adapter.sh` 的产物在 `Resources/MediaRemoteAdapter/`（不入库）；`package_dmg.sh` 缺它会**继续打包**并打印警告，
   只是 App 内「媒体来源」会自动降级到 AppleScript / 窗口标题。

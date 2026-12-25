@@ -80,7 +80,7 @@ struct StudioOneGuideView: View {
     private var keyCard: some View {
         GroupBox(label: Label("当前 CC 编号", systemImage: "number")) {
             VStack(alignment: .leading, spacing: 4) {
-                row("Root", "CC#\(appState.mapping.macro.rootCC)", appState.hasCurrentResult ? "12 档，现在 \(appState.currentKey.displayName) → \(appState.rootCCValue)" : "12 档，等待稳定结果")
+                row("Root", "CC#\(appState.mapping.macro.rootCC)", "12 档，现在 \(appState.currentKey.displayName) → \(appState.rootCCValue)")
                 row("Scale", "CC#\(appState.mapping.macro.scaleCC)", "\(scaleLabel)，Major=\(appState.mapping.macro.majorValue) / Minor=\(appState.mapping.macro.minorValue)")
                 row("强度", "CC#\(appState.mapping.intensity.ccNumber)", "\(Int(appState.intensity))% → \(KeyMIDIMapper.intensityCCValue(percent: appState.intensity, mapping: appState.mapping))")
                 row("通道", "Root/Scale \(appState.mapping.macro.channel)", "强度通道 \(appState.mapping.intensity.channel)；各自单通道发送，不做多通道广播")

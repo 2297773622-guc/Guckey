@@ -13,7 +13,6 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
 
     // MARK: 基调
     @Published var currentKey: KeySignature = .default
-    @Published private(set) var hasCurrentResult = false
     @Published var keySource: KeySource?
     @Published var confidence: Double = 0
     @Published var status: SyncStatus = .detecting
@@ -104,7 +103,6 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
     private let mediaMonitor = MediaMonitor()
     private let decisionEngine: KeyDecisionEngine
     private let syncManager: CloudSyncManager
-    private var currentResult: KeyResult?
 
     private var detector: (any KeyDetectorProtocol)?
     private var heartbeat: Timer?
@@ -173,9 +171,7 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
                 guard let self else { return }
                 switch state {
                 case .connected:
-                    if self.status == .midiError {
-                        self.status = self.hasCurrentResult ? .synced : .detecting
-                    }
+                    if self.status == .midiError { self.status = .synced }
                     self.reapplyKey()
                 case .failed, .idle:
                     self.status = .midiError
@@ -294,7 +290,7 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
         heartbeat?.invalidate()
         // 2 秒检查一次缓存差异；每 15 秒强制重申一次，覆盖 DAW 重连场景。
         heartbeat = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
-            guard let self, !self.isDetectionPaused, self.hasCurrentResult else { return }
+            guard let self, !self.isDetectionPaused else { return }
             let now = Date()
             let force = now.timeIntervalSince(self.lastHeartbeatForceResend) >= 15
             if force { self.lastHeartbeatForceResend = now }
@@ -326,10 +322,7 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
     private func handleMediaChange(_ identity: SongIdentity?) {
         // 演示模式下由 SimulatedKeyDetector 提供曲目，避免被真实的「无播放」覆盖
         guard !demoMode else { return }
-        if identity != song {
-            forceNextKeySend = true
-            clearCurrentResultForRelevel()
-        }
+        if identity != song { forceNextKeySend = true }
         song = identity
         decisionEngine.handleTrack(identity)
         if identity == nil {
@@ -341,16 +334,10 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
     // MARK: 三级决策结果 → MIDI
 
     private func apply(_ result: KeyResult) {
-        currentResult = result
-        hasCurrentResult = true
         currentKey = result.key
         keySource = result.source
         confidence = result.confidence
         decisionDetail = result.detail ?? result.source.explanation
-        if isDetectionPaused {
-            status = .paused
-            return
-        }
         guard midi.isReady else {
             status = .midiError
             return
@@ -381,27 +368,9 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
 
     /// 强制把当前基调重发一遍（不受「值未变化」抑制）。
     func reapplyKey() {
-        guard canOutputKey, midi.isReady else { return }
+        guard midi.isReady, !isDetectionPaused else { return }
         macroStrategy.resend(key: currentKey, mapping: mapping)
         status = .synced
-    }
-
-    private var canOutputKey: Bool {
-        KeyOutputGate(hasCurrentResult: hasCurrentResult,
-                      isDetectionPaused: isDetectionPaused,
-                      isMIDIReady: midi.isReady,
-                      source: keySource,
-                      silenceRemaining: decisionEngine.snapshot.stabilizer.silenceRemaining,
-                      isAICache: currentResult?.isAICache ?? false).canSendKey
-    }
-
-    private func clearCurrentResultForRelevel() {
-        currentResult = nil
-        hasCurrentResult = false
-        keySource = nil
-        confidence = 0
-        isAnalyzing = false
-        decisionDetail = ""
     }
 
     /// 手动更正统一入口：写 SQLite（第一级）+ 立即同步。
@@ -421,7 +390,6 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
         db.removeManual(songKey: record.songKey)
         refreshLocalStores()
         if song?.storageKey == record.songKey {
-            clearCurrentResultForRelevel()
             decisionEngine.relevelAfterManualRemoval()
         }
     }
@@ -434,7 +402,6 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
             syncState = syncManager.state
             refreshLocalStores()
             if syncManager.state.lastError == nil, let song, !demoMode {
-                clearCurrentResultForRelevel()
                 decisionEngine.handleTrack(song)
             }
         }
@@ -519,7 +486,7 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
         transform(&mapping.macro)
         settings.mapping = mapping
         objectWillChange.send()
-        if resend, canOutputKey { macroStrategy.resend(key: currentKey, mapping: mapping) }
+        if resend { macroStrategy.resend(key: currentKey, mapping: mapping) }
     }
 
     var rootCCValue: Int { KeyMIDIMapper.macroRootValue(for: currentKey, config: mapping.macro) }
@@ -590,7 +557,7 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
         objectWillChange.send()
         macroStrategy.sendRaw(role: .root, value: next, mapping: mapping)
         lastCalibrationValue = "\(root.symbol) → CC#\(mapping.macro.rootCC) = \(next)"
-        if currentKey.root == root, canOutputKey {
+        if currentKey.root == root {
             macroStrategy.resend(key: currentKey, mapping: mapping)
         }
     }
@@ -623,7 +590,7 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
         let value = major ? cfg.majorValue : cfg.minorValue
         macroStrategy.sendRaw(role: .scale, value: value, mapping: mapping)
         lastCalibrationValue = "\(major ? "Major" : "Minor") → CC#\(cfg.scaleCC) = \(value)"
-        if (currentKey.mode == .major) == major, canOutputKey {
+        if (currentKey.mode == .major) == major {
             macroStrategy.resend(key: currentKey, mapping: mapping)
         }
     }
@@ -744,7 +711,6 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
             isAnalyzing = false
             status = .paused
         } else {
-            clearCurrentResultForRelevel()
             detector?.resumeDetection()
             status = .detecting
             mediaMonitor.refreshNow()
@@ -873,7 +839,6 @@ final class AppState: ObservableObject, KeyDetectorDelegate {
     func keyDetector(_ detector: any KeyDetectorProtocol, didUpdateIdentity song: SongIdentity) {
         // 演示模式：由模拟检测器提供曲目
         guard demoMode else { return }
-        clearCurrentResultForRelevel()
         self.song = song
         decisionEngine.handleTrack(song)
     }
