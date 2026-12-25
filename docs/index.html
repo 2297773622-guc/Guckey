@@ -666,6 +666,8 @@
         <tr><td>置信度下限</td><td class="mono">0.70</td><td>Krumhansl 相关系数低于此值的单帧直接丢弃</td></tr>
         <tr><td>滑动窗口</td><td class="mono">10 s</td><td>窗口内某一调占比 &gt; 60% 才允许输出</td></tr>
         <tr><td>首次锁定最少样本</td><td class="mono">6</td><td>防止 2–3 帧就抢锁导致占比虚高</td></tr>
+        <tr><td>首次锁定最小证据时长</td><td class="mono">2 s</td><td>同时要求真实音频覆盖时长，避免短 burst 抢锁</td></tr>
+        <tr><td>最小调性边际</td><td class="mono">0.10</td><td>最佳调与次优调的相关性差异低于此值视为歧义</td></tr>
         <tr><td>迟滞保持时长</td><td class="mono">3 s</td><td>新调性连续保持这么久才允许切换</td></tr>
         <tr><td>迟滞置信度优势</td><td class="mono">0.15</td><td>需高出 <span class="mono">locked + 0.15 × (1 − locked)</span>，按剩余余量折算以保证可达</td></tr>
         <tr><td>启动静默</td><td class="mono">6 s</td><td>切歌后这段时间内不发任何 CC</td></tr>
@@ -737,10 +739,9 @@
       <div class="rel-row">
         <div class="rel-v">v1.4.2<span class="rel-badge">最新</span></div>
         <ul class="rel-list">
-          <li>提升调性识别稳定性：增加抗混叠处理、最短证据时长与歧义边际，前奏/鼓点/弱音频更不易误锁</li>
-          <li>提升 MIDI 输出可靠性：旧连发批次可取消，每 15 秒强制重申，DAW 重连自动接回当前基调</li>
-          <li>增强云端同步与音频采集健壮性：同步异常保留本地缓存，快速切歌/切换模式/设备时减少卡死与串音</li>
-          <li>伴奏消音插件 VoxMinus 支持 Intel 与 Apple Silicon，退出 Guckey 后状态自动恢复，升级失败可回滚</li>
+          <li>优化实时基调识别：新增「最短证据时长」与「最小调性边际」，减少短时干扰和大小调误判</li>
+          <li>提升 MIDI 输出可靠性：每 15 秒自动重申当前基调，DAW 重连后自动接回宏旋钮，旧补发不再覆盖新值</li>
+          <li>修复退出 Guckey 后伴奏消音插件可能一直处于旁路状态的问题，并加固云端曲库同步，异常时不再清空本地缓存</li>
         </ul>
       </div>
       <div class="rel-row">
@@ -759,15 +760,15 @@
         </ul>
         <a class="rel-link" href="assets/Guckey-1.3.4.dmg" download>下载 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v13M6 11l6 6 6-6"/></svg></a>
       </div>
-      <div class="rel-row">
-        <div class="rel-v dim">v1.3.3<span class="rel-badge old">历史版本</span></div>
-        <ul class="rel-list">
-          <li>新增实时伴奏消音功能</li>
-          <li>修复偶现的 scale 参数调整异常问题</li>
-        </ul>
-        <a class="rel-link" href="assets/Guckey-1.3.3.dmg" download>下载 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v13M6 11l6 6 6-6"/></svg></a>
-      </div>
       <div class="rel-more" id="moreVersions" hidden>
+        <div class="rel-row">
+          <div class="rel-v dim">v1.3.3<span class="rel-badge old">历史版本</span></div>
+          <ul class="rel-list">
+            <li>新增实时伴奏消音功能</li>
+            <li>修复偶现的 scale 参数调整异常问题</li>
+          </ul>
+          <a class="rel-link" href="assets/Guckey-1.3.3.dmg" download>下载 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v13M6 11l6 6 6-6"/></svg></a>
+        </div>
         <div class="rel-row">
           <div class="rel-v dim">v1.3.0<span class="rel-badge old">历史版本</span></div>
           <ul class="rel-list">
@@ -828,7 +829,7 @@
       </details>
       <details>
         <summary>宿主收不到 CC 值怎么办？</summary>
-        <div class="ans">先在「MIDI 映射」确认 Root/Scale 与强度各自配置的发送通道，并在 Studio One 外部设备里勾选相同通道；通道不同时需分别配置外部设备。确认无误仍收不到，再用「扫动 Root / Scale / 强度旋钮」逐条做 MIDI 学习。每条 CC 默认连发 2 次、间隔 25 ms，对「同值 CC 不响应」的链路更稳。</div>
+        <div class="ans">先在「MIDI 映射」确认发送通道。默认单通道（1），Studio One 的外部设备里 MIDI 通道也要只勾 1；确认无误仍收不到，再打开 16 通道广播（副作用是 MIDI 学习里会冒出 16 个重复旋钮）。另外每条 CC 默认连发 2 次、间隔 25 ms，对「同值 CC 不响应」的链路更稳。</div>
       </details>
       <details>
         <summary>纯音乐、强打击乐识别不准？</summary>
